@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useCallback, useEffect, useState } from "react";
@@ -16,20 +15,15 @@ export default function TranslatorDashboard() {
 
   const loadRequests = useCallback(async () => {
     try {
-      const response = await fetch(
-        `${API}/api/translator-requests`,
-        {
-          credentials: "include",
-          cache: "no-store"
-        }
-      );
+      const response = await fetch(`${API}/api/translator-requests`, {
+        credentials: "include",
+        cache: "no-store"
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to load requests"
-        );
+        throw new Error(data.message || "Failed to load requests");
       }
 
       const fetchedAt = Date.now();
@@ -79,24 +73,19 @@ export default function TranslatorDashboard() {
     setError("");
 
     try {
-      const response = await fetch(
-        `${API}/api/translator-requests/${id}`,
-        {
-          method: "PATCH",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          credentials: "include",
-          body: JSON.stringify({ status })
-        }
-      );
+      const response = await fetch(`${API}/api/translator-requests/${id}`, {
+        method: "PATCH",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include",
+        body: JSON.stringify({ status })
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to update request"
-        );
+        throw new Error(data.message || "Failed to update request");
       }
 
       setMessage(data.message || `Request ${status}`);
@@ -127,46 +116,30 @@ export default function TranslatorDashboard() {
 
       <h1>Translator Dashboard</h1>
 
-
-
       <Link
-  href="/translator-profile"
-  style={{
-    display: "inline-block",
-    padding: "10px 18px",
-    backgroundColor: "#166534",
-    color: "white",
-    borderRadius: "6px",
-    textDecoration: "none",
-    marginBottom: "20px"
-  }}
->
-  My Profile
-</Link>
-
-
-
-
-
-      <p>
-        Manage translation requests and respond within
-        10 minutes.
-      </p>
-
-      <button
-        onClick={loadRequests}
-        style={{ padding: "10px 15px" }}
+        href="/translator-profile"
+        style={{
+          display: "inline-block",
+          padding: "10px 18px",
+          backgroundColor: "#166534",
+          color: "white",
+          borderRadius: "6px",
+          textDecoration: "none",
+          marginBottom: "20px"
+        }}
       >
+        My Profile
+      </Link>
+
+      <p>Manage translation requests and respond within 10 minutes.</p>
+
+      <button onClick={loadRequests} style={{ padding: "10px 15px" }}>
         Refresh Requests
       </button>
 
-      {message && (
-        <p style={{ color: "green" }}>{message}</p>
-      )}
+      {message && <p style={{ color: "green" }}>{message}</p>}
 
-      {error && (
-        <p style={{ color: "red" }}>{error}</p>
-      )}
+      {error && <p style={{ color: "red" }}>{error}</p>}
 
       {loading && <p>Loading requests...</p>}
 
@@ -175,21 +148,32 @@ export default function TranslatorDashboard() {
       )}
 
       {requests.map((request) => {
-        const hasCountdown =
-          request.expiresAtClient != null;
+        const hasCountdown = request.expiresAtClient != null;
 
         const seconds = hasCountdown
           ? Math.max(
               0,
-              Math.ceil(
-                (request.expiresAtClient - nowMs) / 1000
-              )
+              Math.ceil((request.expiresAtClient - nowMs) / 1000)
             )
           : null;
 
         const canRespond =
           request.status === "Pending" &&
           (!hasCountdown || seconds > 0);
+
+        const tripDestination =
+          request.destination ||
+          request.tourLocation ||
+          request.dropoffLocation ||
+          "Custom / Tour Destination";
+
+        const fee = Number(request.feePerDay || 0);
+        const advance10 = Number(
+          request.advance10 ?? Math.round(fee * 0.1 * 100) / 100
+        );
+        const balance90 = Number(
+          request.balance90 ?? Math.round((fee - advance10) * 100) / 100
+        );
 
         return (
           <div
@@ -203,22 +187,84 @@ export default function TranslatorDashboard() {
           >
             <h2>{request.tourName}</h2>
 
+            {/* WHERE THE TRIP IS GOING */}
+            <div
+              style={{
+                backgroundColor: "#f0fdf4",
+                border: "1px solid #86efac",
+                borderRadius: "8px",
+                padding: "14px",
+                marginBottom: "14px",
+                fontSize: "14px"
+              }}
+            >
+              <div
+                style={{
+                  fontWeight: "bold",
+                  color: "#166534",
+                  marginBottom: "6px"
+                }}
+              >
+                Trip Destination & Route Details (Where You Are Needed)
+              </div>
+              <div>
+                <strong>Trip Destination:</strong> {tripDestination}
+              </div>
+              {request.pickupDistrict && (
+                <div>
+                  <strong>Pickup District:</strong> {request.pickupDistrict}
+                </div>
+              )}
+              {request.pickupLocation && (
+                <div>
+                  <strong>Pickup Point:</strong> {request.pickupLocation}
+                </div>
+              )}
+              {request.dropoffLocation && (
+                <div>
+                  <strong>Drop-off Point:</strong> {request.dropoffLocation}
+                </div>
+              )}
+              {request.tripType && (
+                <div>
+                  <strong>Trip Type:</strong> {request.tripType}
+                </div>
+              )}
+            </div>
+
             <p>Request ID: {request.id}</p>
             <p>Booking ID: {request.bookingId}</p>
             <p>Customer: {request.customerName}</p>
 
             <p>
-              Travel Date:{" "}
-              {String(request.travelDate).slice(0, 10)}
+              Travel Date: {String(request.travelDate).slice(0, 10)}
             </p>
 
             <p>People: {request.people}</p>
             <p>Languages: {request.languages}</p>
 
-            <p>
-              Daily Fee: Rs.{" "}
-              {Number(request.feePerDay).toLocaleString("en-LK")}
-            </p>
+            <div
+              style={{
+                backgroundColor: "#eff6ff",
+                border: "1px solid #93c5fd",
+                borderRadius: "8px",
+                padding: "12px 14px",
+                margin: "12px 0",
+                fontSize: "14px"
+              }}
+            >
+              <div>
+                <strong>Daily Fee:</strong> Rs. {fee.toLocaleString("en-LK")}
+              </div>
+              <div style={{ color: "#b45309", marginTop: "4px" }}>
+                <strong>Online Advance Share (10%):</strong> Rs.{" "}
+                {advance10.toLocaleString("en-LK")}
+              </div>
+              <div style={{ color: "#374151", marginTop: "2px" }}>
+                <strong>Tour Day Balance (90%):</strong> Rs.{" "}
+                {balance90.toLocaleString("en-LK")}
+              </div>
+            </div>
 
             <p>
               Status:{" "}
@@ -240,9 +286,7 @@ export default function TranslatorDashboard() {
                   marginBottom: "15px"
                 }}
               >
-                <p style={{ marginTop: 0 }}>
-                  Time Remaining to Respond
-                </p>
+                <p style={{ marginTop: 0 }}>Time Remaining to Respond</p>
 
                 <h2
                   style={{
@@ -275,9 +319,7 @@ export default function TranslatorDashboard() {
               >
                 <button
                   disabled={busyId !== null}
-                  onClick={() =>
-                    updateStatus(request.id, "Accepted")
-                  }
+                  onClick={() => updateStatus(request.id, "Accepted")}
                   style={{
                     padding: "10px 20px",
                     backgroundColor: "green",
@@ -291,9 +333,7 @@ export default function TranslatorDashboard() {
 
                 <button
                   disabled={busyId !== null}
-                  onClick={() =>
-                    updateStatus(request.id, "Rejected")
-                  }
+                  onClick={() => updateStatus(request.id, "Rejected")}
                   style={{
                     padding: "10px 20px",
                     backgroundColor: "red",

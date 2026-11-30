@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useRef, useState } from "react";
@@ -54,7 +53,11 @@ function formatCountdown(request, nowMs) {
 }
 
 function statusColor(status) {
-  if (status === "Accepted" || status === "Confirmed") {
+  if (
+    status === "Accepted" ||
+    status === "Confirmed" ||
+    status === "Completed"
+  ) {
     return "#15803d";
   }
 
@@ -63,6 +66,77 @@ function statusColor(status) {
   }
 
   return "#b91c1c";
+}
+
+function getPricingSummary(booking, receipt) {
+  const isOneWay = booking.tripType === "one-way";
+
+  // Base fee is always Rs. 0
+  const basePrice = 0;
+
+  const driverPickupKm = Number(
+    booking.driverPickupKm ?? booking.driver_pickup_km ?? 0
+  );
+  const outboundKm = Number(
+    booking.outboundKm ?? booking.outbound_km ?? 0
+  );
+  const returnKm = Number(
+    booking.returnKm ?? booking.return_km ?? 0
+  );
+  const rawDriverReturnKm = Number(
+    booking.driverReturnKm ?? booking.driver_return_km ?? 0
+  );
+  // One-way trips charge Rs. 40/km for driver return; round-trip (two-way) is Rs. 0
+  const driverReturnKm = isOneWay ? rawDriverReturnKm : 0;
+  const driverReturnRate = isOneWay ? 40 : 0;
+
+  const translatorFee = Number(
+    booking.translatorFee ?? booking.translator_fee ?? 0
+  );
+
+  const calculatedTotal =
+    Math.round(
+      (basePrice +
+        driverPickupKm * 70 +
+        outboundKm * 100 +
+        returnKm * 100 +
+        driverReturnKm * driverReturnRate +
+        translatorFee) *
+        100
+    ) / 100;
+
+  const backendTotal = Number(
+    receipt?.totalPrice ?? booking.totalPrice ?? booking.total_price ?? 0
+  );
+
+  const totalPrice =
+    calculatedTotal > 0 ? calculatedTotal : backendTotal;
+
+  const advanceAmount = Number(
+    receipt?.advancePaid ??
+      booking.advanceAmount ??
+      Math.round(totalPrice * 0.1 * 100) / 100
+  );
+
+  const balanceAmount = Number(
+    receipt?.remainingBalance ??
+      booking.balanceAmount ??
+      Math.max(0, Math.round((totalPrice - advanceAmount) * 100) / 100)
+  );
+
+  return {
+    isOneWay,
+    basePrice,
+    driverPickupKm,
+    outboundKm,
+    returnKm,
+    driverReturnKm,
+    driverReturnRate,
+    translatorFee,
+    totalPrice,
+    advanceAmount,
+    balanceAmount
+  };
 }
 
 const infoBoxStyle = {
@@ -108,6 +182,138 @@ function BookingsPage() {
 
   const [reviewEligibility, setReviewEligibility] = useState([]);
 
+  // 10% Advance Payment state
+  const [confirmingId, setConfirmingId] = useState(null);
+  const [advanceReceipts, setAdvanceReceipts] = useState({});
+  const [openPaymentBookingId, setOpenPaymentBookingId] = useState(null);
+  const [paymentMethod, setPaymentMethod] = useState("Card");
+  const [cardHolder, setCardHolder] = useState("");
+  const [cardNumber, setCardNumber] = useState("");
+  const [cardExpiry, setCardExpiry] = useState("");
+  const [cardCvc, setCardCvc] = useState("");
+  const [transferRef, setTransferRef] = useState("");
+
+  async function reloadBookingsSilently() {
+    try {
+      const response = await fetch(`${API_URL}/api/bookings`, {
+        credentials: "include",
+        cache: "no-store"
+      });
+      if (!response.ok) return;
+      const data = await response.json();
+      if (Array.isArray(data)) {
+        setBookings(data);
+      }
+    } catch (err) {
+      console.error("Silent booking refresh error:", err);
+    }
+  }
+
+  async function submitAdvancePayment(e, booking, pricing) {
+    e.preventDefault();
+
+    if (paymentMethod === "Card") {
+      const digits = cardNumber.replace(/\D/g, "");
+      if (digits.length < 12) {
+        setMessage("Error: Please enter a valid card number (at least 12 digits).");
+        return;
+      }
+      if (!cardExpiry.trim() || !cardCvc.trim()) {
+        setMessage("Error: Please enter card expiry date and CVC.");
+        return;
+      }
+    }
+
+    if (paymentMethod === "Bank Transfer" && !transferRef.trim()) {
+      setMessage("Error: Please enter a bank transfer reference or slip ID.");
+      return;
+    }
+
+    setConfirmingId(booking.id);
+    setMessage("");
+
+    const cardLast4 =
+      paymentMethod === "Card" ? cardNumber.replace(/\D/g, "").slice(-4) : "";
+
+    try {
+      const response = await fetch(
+        `${API_URL}/api/bookings/${booking.id}/confirm-advance`,
+        {
+          method: "POST",
+          credentials: "include",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({
+            paymentMethod,
+            cardHolder: cardHolder.trim() || undefined,
+            cardLast4: cardLast4 || undefined,
+            transferRef:
+              paymentMethod === "Bank Transfer"
+                ? transferRef.trim()
+                : undefined,
+            advanceAmount: pricing.advanceAmount,
+            totalPrice: pricing.totalPrice
+          })
+        }
+      );
+
+      const result = await response.json();
+
+      if (response.status === 401) {
+        setLoginRequired(true);
+        throw new Error("Please login first.");
+      }
+
+      if (!response.ok) {
+        throw new Error(result.message || "Advance payment failed");
+      }
+
+      setBookings((prev) =>
+        prev.map((item) =>
+          Number(item.id) === Number(booking.id)
+            ? {
+                ...item,
+                status: "Confirmed",
+                totalPrice: result.receipt?.totalPrice ?? pricing.totalPrice,
+                advanceAmount: result.receipt?.advancePaid ?? pricing.advanceAmount,
+                balanceAmount: result.receipt?.remainingBalance ?? pricing.balanceAmount
+              }
+            : item
+        )
+      );
+
+      setAdvanceReceipts((prev) => ({
+        ...prev,
+        [booking.id]: {
+          ...(result.receipt || {
+            receiptId: `ADV-${booking.id}-${Date.now().toString().slice(-6)}`,
+            totalPrice: pricing.totalPrice,
+            advancePaid: pricing.advanceAmount,
+            remainingBalance: pricing.balanceAmount
+          }),
+          paymentMethod,
+          cardLast4,
+          transferRef: transferRef.trim()
+        }
+      }));
+
+      setOpenPaymentBookingId(null);
+      setCardNumber("");
+      setCardExpiry("");
+      setCardCvc("");
+      setTransferRef("");
+
+      setMessage(
+        result.message ||
+          `10% Advance (Rs. ${pricing.advanceAmount.toLocaleString("en-LK")}) paid via ${paymentMethod}! Booking #${booking.id} confirmed.`
+      );
+      await reloadBookingsSilently();
+    } catch (err) {
+      setMessage("Error: " + err.message);
+    } finally {
+      setConfirmingId(null);
+    }
+  }
+
   // Load bookings, drivers and requests
   useEffect(() => {
     let active = true;
@@ -117,43 +323,29 @@ function BookingsPage() {
       setError("");
 
       try {
-        const [
-          bookingRes,
-          driverRes,
-          driverRequestRes
-        ] = await Promise.all([
+        const [bookingRes, driverRes, driverRequestRes] = await Promise.all([
           fetch(`${API_URL}/api/bookings`, {
             credentials: "include",
             cache: "no-store"
           }),
-
           fetch(`${API_URL}/api/drivers`, {
             credentials: "include",
             cache: "no-store"
           }),
-
           fetch(`${API_URL}/api/driver-requests`, {
             credentials: "include",
             cache: "no-store"
           })
         ]);
 
-        if (
-          bookingRes.status === 401 ||
-          driverRequestRes.status === 401
-        ) {
+        if (bookingRes.status === 401 || driverRequestRes.status === 401) {
           if (active) {
             setLoginRequired(true);
           }
-
           throw new Error("Please login to view your bookings.");
         }
 
-        if (
-          !bookingRes.ok ||
-          !driverRes.ok ||
-          !driverRequestRes.ok
-        ) {
+        if (!bookingRes.ok || !driverRes.ok || !driverRequestRes.ok) {
           throw new Error("Failed to load booking information.");
         }
 
@@ -177,7 +369,6 @@ function BookingsPage() {
 
         setBookings(bookingData);
         setDrivers(driverData);
-
         setDriverRequests(
           prepareRequests(
             requestData.filter((request) =>
@@ -205,37 +396,30 @@ function BookingsPage() {
 
   // Refresh driver requests every 10 seconds
   useEffect(() => {
-    
     let active = true;
 
     async function refreshDriverRequests() {
       try {
-        const response = await fetch(
-          `${API_URL}/api/driver-requests`,
-          {
-            credentials: "include",
-            cache: "no-store"
-          }
-        );
+        const response = await fetch(`${API_URL}/api/driver-requests`, {
+          credentials: "include",
+          cache: "no-store"
+        });
 
         if (!response.ok) return;
 
         const data = await response.json();
-
         if (!Array.isArray(data)) return;
 
         if (active) {
           setDriverRequests(prepareRequests(data));
+          reloadBookingsSilently();
         }
       } catch (err) {
         console.error("Driver refresh error:", err);
       }
     }
 
-    const interval = setInterval(
-      refreshDriverRequests,
-      10000
-    );
+    const interval = setInterval(refreshDriverRequests, 10000);
 
     return () => {
       active = false;
@@ -271,10 +455,7 @@ function BookingsPage() {
 
         if (!active) return;
 
-        setTranslatorRequests(
-          prepareRequests(data.requests)
-        );
-
+        setTranslatorRequests(prepareRequests(data.requests));
         setTranslatorError("");
       } catch (err) {
         if (active) {
@@ -285,10 +466,7 @@ function BookingsPage() {
 
     refreshTranslatorRequests();
 
-    const interval = setInterval(
-      refreshTranslatorRequests,
-      10000
-    );
+    const interval = setInterval(refreshTranslatorRequests, 10000);
 
     return () => {
       active = false;
@@ -296,7 +474,7 @@ function BookingsPage() {
     };
   }, []);
 
-  // Update both countdowns every second
+  // Update countdowns every second
   useEffect(() => {
     setNowMs(Date.now());
 
@@ -321,8 +499,6 @@ function BookingsPage() {
     return () => clearTimeout(timer);
   }, [newBookingId, loading]);
 
-
-
   async function loadReviewEligibility() {
     try {
       const response = await fetch(
@@ -332,6 +508,11 @@ function BookingsPage() {
           cache: "no-store"
         }
       );
+
+      if (response.status === 401 || response.status === 404) {
+        setReviewEligibility([]);
+        return;
+      }
 
       if (!response.ok) {
         throw new Error("Failed to load review eligibility");
@@ -349,18 +530,9 @@ function BookingsPage() {
 
   useEffect(() => {
     loadReviewEligibility();
-
-    // Refresh eligibility every 30 seconds.
-    // This also detects when the travel date has ended.
     const interval = setInterval(loadReviewEligibility, 30000);
-
     return () => clearInterval(interval);
   }, []);
-
-
-
-
-
 
   // Cancel booking
   async function cancelBooking(booking) {
@@ -390,9 +562,7 @@ function BookingsPage() {
       }
 
       if (!response.ok) {
-        throw new Error(
-          result.message || "Failed to cancel booking"
-        );
+        throw new Error(result.message || "Failed to cancel booking");
       }
 
       setBookings((previous) =>
@@ -421,9 +591,7 @@ function BookingsPage() {
         )
       );
 
-      setMessage(
-        result.message || "Booking cancelled successfully!"
-      );
+      setMessage(result.message || "Booking cancelled successfully!");
     } catch (err) {
       setMessage("Error: " + err.message);
     } finally {
@@ -460,8 +628,8 @@ function BookingsPage() {
       <h1>My Booking Dashboard</h1>
 
       <p>
-        View your bookings, choose drivers,
-        find translators and cancel bookings.
+        View your bookings, choose drivers, pay the 10% advance deposit, find
+        translators, and leave reviews after completed trips.
       </p>
 
       {/* New Booking Success */}
@@ -481,30 +649,27 @@ function BookingsPage() {
             }}
           >
             <h3>Booking Submitted Successfully!</h3>
-
             <p>
-              Your booking has been saved.
-              Please choose an available driver below.
+              Your booking has been saved. Please choose an available driver below.
             </p>
           </div>
         )}
 
       {loading && <p>Loading bookings...</p>}
 
-      {error && (
-        <p style={{ color: "#b91c1c" }}>
-          {error}
-        </p>
-      )}
+      {error && <p style={{ color: "#b91c1c" }}>{error}</p>}
 
       {message && (
         <p
           role="status"
           style={{
             padding: "12px",
-            color: message.startsWith("Error")
-              ? "#b91c1c"
-              : "#166534"
+            backgroundColor: message.startsWith("Error")
+              ? "#fee2e2"
+              : "#dcfce7",
+            borderRadius: "8px",
+            color: message.startsWith("Error") ? "#b91c1c" : "#166534",
+            fontWeight: "bold"
           }}
         >
           {message}
@@ -513,15 +678,12 @@ function BookingsPage() {
 
       {translatorError && (
         <p style={{ color: "#b91c1c" }}>
-          Translator status could not be refreshed:{" "}
-          {translatorError}
+          Translator status could not be refreshed: {translatorError}
         </p>
       )}
 
       {loginRequired && (
-        <Link href="/login?next=%2Fbookings">
-          Go to Login
-        </Link>
+        <Link href="/login?next=%2Fbookings">Go to Login</Link>
       )}
 
       {!loading && !error && bookings.length === 0 && (
@@ -533,27 +695,20 @@ function BookingsPage() {
         {bookings.map((booking) => {
           const isNewBooking =
             String(booking.id) === String(newBookingId);
-
-          const isCancelled =
-            booking.status === "Cancelled";
-
+          const isCancelled = booking.status === "Cancelled";
+          const isCompleted = booking.status === "Completed";
           const canCancel =
             booking.status === "Pending" ||
             booking.status === "Confirmed";
 
-          const travelDate =
-            String(booking.travelDate).slice(0, 10);
+          const travelDate = String(booking.travelDate || "").slice(0, 10);
 
-          // Driver requests for this booking
           const bookingDriverRequests = driverRequests
             .filter(
-              (request) =>
-                Number(request.bookingId) ===
-                Number(booking.id)
+              (request) => Number(request.bookingId) === Number(booking.id)
             )
             .sort((a, b) => Number(b.id) - Number(a.id));
 
-          // Prefer accepted, then pending, then latest
           const driverRequest =
             bookingDriverRequests.find(
               (request) => request.status === "Accepted"
@@ -566,41 +721,27 @@ function BookingsPage() {
           const selectedDriver = driverRequest
             ? drivers.find(
                 (driver) =>
-                  Number(driver.id) ===
-                  Number(driverRequest.driverId)
+                  Number(driver.id) === Number(driverRequest.driverId)
               )
             : null;
 
-          const driverCountdown =
-            formatCountdown(driverRequest, nowMs);
+          const driverCountdown = formatCountdown(driverRequest, nowMs);
 
-          // Identify fallback driver
           const previousFailedDriver = driverRequest
             ? bookingDriverRequests
                 .filter(
                   (request) =>
-                    Number(request.id) <
-                      Number(driverRequest.id) &&
-                    ["Rejected", "Expired"].includes(
-                      request.status
-                    )
+                    Number(request.id) < Number(driverRequest.id) &&
+                    ["Rejected", "Expired"].includes(request.status)
                 )
-                .sort(
-                  (a, b) => Number(b.id) - Number(a.id)
-                )[0]
+                .sort((a, b) => Number(b.id) - Number(a.id))[0]
             : null;
 
-          // Translator requests for this booking
-          const bookingTranslatorRequests =
-            translatorRequests
-              .filter(
-                (request) =>
-                  Number(request.bookingId) ===
-                  Number(booking.id)
-              )
-              .sort(
-                (a, b) => Number(b.id) - Number(a.id)
-              );
+          const bookingTranslatorRequests = translatorRequests
+            .filter(
+              (request) => Number(request.bookingId) === Number(booking.id)
+            )
+            .sort((a, b) => Number(b.id) - Number(a.id));
 
           const translatorRequest =
             bookingTranslatorRequests.find(
@@ -611,15 +752,38 @@ function BookingsPage() {
             ) ||
             bookingTranslatorRequests[0];
 
-          const translatorCountdown =
-            formatCountdown(translatorRequest, nowMs);
+          const translatorCountdown = formatCountdown(
+            translatorRequest,
+            nowMs
+          );
 
           const eligibility = reviewEligibility.find(
-  (item) => Number(item.bookingId) === Number(booking.id)
-);
+            (item) => Number(item.bookingId) === Number(booking.id)
+          );
 
+          const pricing = getPricingSummary(
+            booking,
+            advanceReceipts[booking.id]
+          );
 
+          const destinationLabel =
+            booking.customDestination ||
+            booking.destination ||
+            booking.tourLocation ||
+            booking.location ||
+            "Custom Route";
 
+          const acceptedTranslatorFee =
+            translatorRequest?.status === "Accepted"
+              ? Number(
+                  translatorRequest.feePerDay || pricing.translatorFee || 0
+                )
+              : 0;
+          const translatorAdvance10 =
+            Math.round(acceptedTranslatorFee * 0.1 * 100) / 100;
+          const translatorBalance90 =
+            Math.round((acceptedTranslatorFee - translatorAdvance10) * 100) /
+            100;
 
           return (
             <div
@@ -634,17 +798,12 @@ function BookingsPage() {
               }}
             >
               {isNewBooking && !isCancelled && (
-                <p
-                  style={{
-                    color: "#166534",
-                    fontWeight: "bold"
-                  }}
-                >
+                <p style={{ color: "#166534", fontWeight: "bold" }}>
                   ✓ Your New Booking
                 </p>
               )}
 
-              <h2>{booking.tourName}</h2>
+              <h2>{booking.tourName || "Custom Map Tour"}</h2>
 
               <p>
                 <strong>Booking ID:</strong> {booking.id}
@@ -668,25 +827,388 @@ function BookingsPage() {
 
               <p>
                 <strong>Booking Status:</strong>{" "}
-                <strong
-                  style={{
-                    color: statusColor(booking.status)
-                  }}
-                >
+                <strong style={{ color: statusColor(booking.status) }}>
                   {booking.status}
                 </strong>
               </p>
 
               <hr />
 
-              {/* DRIVER DETAILS BOX */}
-              <section style={infoBoxStyle}>
-                <h3
+              {/* ROUTE & PRICE BREAKDOWN + 10% ADVANCE CHECKOUT */}
+              <section
+                style={{
+                  ...infoBoxStyle,
+                  backgroundColor: "#f0fdf4",
+                  border: "1px solid #bbf7d0"
+                }}
+              >
+                <h3 style={{ marginTop: 0, color: "#166534" }}>
+                  Route & Price Breakdown
+                </h3>
+
+                <p style={{ margin: "4px 0", fontSize: "14px" }}>
+                  <strong>Trip Type:</strong>{" "}
+                  {pricing.isOneWay
+                    ? "One-Way"
+                    : "Round-Trip (Two-Way)"}
+                </p>
+
+                <p style={{ margin: "4px 0", fontSize: "14px" }}>
+                  <strong>Pickup:</strong> {booking.pickupLocation || "Not set"}
+                  {booking.pickupDistrict
+                    ? ` (${booking.pickupDistrict})`
+                    : ""}
+                </p>
+
+                <p style={{ margin: "4px 0", fontSize: "14px" }}>
+                  <strong>Destination:</strong> {destinationLabel}
+                </p>
+
+                <p style={{ margin: "4px 0 10px 0", fontSize: "14px" }}>
+                  <strong>Drop-off:</strong> {booking.dropoffLocation || "Not set"}
+                </p>
+
+                <div
                   style={{
-                    marginTop: 0,
-                    color: "#166534"
+                    fontSize: "14px",
+                    borderTop: "1px dashed #86efac",
+                    paddingTop: "8px"
                   }}
                 >
+                  
+
+                  {pricing.driverPickupKm > 0 && (
+                    <p style={{ margin: "4px 0" }}>
+                      Driver Pickup ({pricing.driverPickupKm} km × Rs. 70):{" "}
+                      <strong>
+                        Rs.{" "}
+                        {(pricing.driverPickupKm * 70).toLocaleString("en-LK")}
+                      </strong>
+                    </p>
+                  )}
+
+                  {pricing.outboundKm > 0 && (
+                    <p style={{ margin: "4px 0" }}>
+                      Customer Outbound ({pricing.outboundKm} km × Rs. 100):{" "}
+                      <strong>
+                        Rs.{" "}
+                        {(pricing.outboundKm * 100).toLocaleString("en-LK")}
+                      </strong>
+                    </p>
+                  )}
+
+                  {pricing.returnKm > 0 && (
+                    <p style={{ margin: "4px 0" }}>
+                      Customer Return ({pricing.returnKm} km × Rs. 100):{" "}
+                      <strong>
+                        Rs. {(pricing.returnKm * 100).toLocaleString("en-LK")}
+                      </strong>
+                    </p>
+                  )}
+
+                  {pricing.isOneWay && pricing.driverReturnKm > 0 && (
+                    <p style={{ margin: "4px 0" }}>
+                      Driver Return to Base ({pricing.driverReturnKm} km × Rs. 40):{" "}
+                      <strong>
+                        Rs.{" "}
+                        {(pricing.driverReturnKm * 40).toLocaleString("en-LK")}
+                      </strong>
+                    </p>
+                  )}
+
+                  {acceptedTranslatorFee > 0 && (
+                    <div style={{ margin: "6px 0" }}>
+                      <p style={{ margin: "2px 0" }}>
+                        Translator Daily Fee:{" "}
+                        <strong>
+                          Rs. {acceptedTranslatorFee.toLocaleString("en-LK")}
+                        </strong>
+                      </p>
+                      <p
+                        style={{
+                          margin: "2px 0 2px 12px",
+                          fontSize: "13px",
+                          color: "#374151"
+                        }}
+                      >
+                        • Translator 10% Advance: Rs.{" "}
+                        {translatorAdvance10.toLocaleString("en-LK")} | 90%
+                        Balance: Rs.{" "}
+                        {translatorBalance90.toLocaleString("en-LK")}
+                      </p>
+                    </div>
+                  )}
+
+                  <p
+                    style={{
+                      margin: "10px 0 4px 0",
+                      fontSize: "16px",
+                      color: "#111827"
+                    }}
+                  >
+                    <strong>Total Tour Price:</strong>{" "}
+                    <strong style={{ color: "#166534" }}>
+                      Rs. {pricing.totalPrice.toLocaleString("en-LK")}
+                    </strong>
+                  </p>
+
+                  <p style={{ margin: "4px 0", color: "#b45309" }}>
+                    <strong>10% Advance Required to Confirm:</strong>{" "}
+                    <strong>
+                      Rs. {pricing.advanceAmount.toLocaleString("en-LK")}
+                    </strong>
+                  </p>
+
+                  <p style={{ margin: "4px 0", color: "#4b5563" }}>
+                    <strong>90% Balance Payable on Tour Day:</strong> Rs.{" "}
+                    {pricing.balanceAmount.toLocaleString("en-LK")}
+                  </p>
+                </div>
+
+                {/* 10% Advance Checkout Controls */}
+                {!isCancelled &&
+                  booking.status === "Pending" &&
+                  driverRequest?.status === "Accepted" && (
+                    <div
+                      style={{
+                        marginTop: "14px",
+                        padding: "12px",
+                        backgroundColor: "white",
+                        borderRadius: "8px",
+                        border: "1px solid #86efac"
+                      }}
+                    >
+                      <label
+                        style={{
+                          display: "block",
+                          fontSize: "13px",
+                          fontWeight: "bold",
+                          marginBottom: "4px"
+                        }}
+                      >
+                        Advance Payment Method:
+                      </label>
+                      <select
+                        value={paymentMethod}
+                        onChange={(e) => setPaymentMethod(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "8px",
+                          borderRadius: "6px",
+                          border: "1px solid #d1d5db",
+                          marginBottom: "8px"
+                        }}
+                      >
+                        <option value="Card">Debit / Credit Card</option>
+                        <option value="Bank Transfer">Bank Transfer</option>
+                      </select>
+
+                      <input
+                        type="text"
+                        placeholder="Payer / Cardholder Name"
+                        value={cardHolder}
+                        onChange={(e) => setCardHolder(e.target.value)}
+                        style={{
+                          width: "100%",
+                          padding: "8px",
+                          borderRadius: "6px",
+                          border: "1px solid #d1d5db",
+                          marginBottom: "8px",
+                          boxSizing: "border-box"
+                        }}
+                      />
+
+                      {openPaymentBookingId !== booking.id ? (
+                        <button
+                          type="button"
+                          onClick={() => setOpenPaymentBookingId(booking.id)}
+                          style={{
+                            width: "100%",
+                            padding: "12px 16px",
+                            backgroundColor: "#166534",
+                            color: "white",
+                            border: "none",
+                            borderRadius: "6px",
+                            fontWeight: "bold",
+                            fontSize: "14px",
+                            cursor: "pointer"
+                          }}
+                        >
+                          Pay 10% Advance (Rs.{" "}
+                          {pricing.advanceAmount.toLocaleString("en-LK")})
+                        </button>
+                      ) : (
+                        <form
+                          onSubmit={(e) =>
+                            submitAdvancePayment(e, booking, pricing)
+                          }
+                          style={{ display: "grid", gap: "8px", marginTop: "4px" }}
+                        >
+                          <div
+                            style={{
+                              fontSize: "13px",
+                              fontWeight: "bold",
+                              color: "#166534"
+                            }}
+                          >
+                            Enter {paymentMethod} Details — Rs.{" "}
+                            {pricing.advanceAmount.toLocaleString("en-LK")}
+                          </div>
+
+                          {paymentMethod === "Card" && (
+                            <>
+                              <input
+                                type="text"
+                                placeholder="Card Number (e.g. 4532 1234 5678 9010)"
+                                value={cardNumber}
+                                onChange={(e) => setCardNumber(e.target.value)}
+                                style={{
+                                  padding: "8px",
+                                  borderRadius: "6px",
+                                  border: "1px solid #d1d5db"
+                                }}
+                              />
+                              <div
+                                style={{
+                                  display: "grid",
+                                  gridTemplateColumns: "1fr 1fr",
+                                  gap: "8px"
+                                }}
+                              >
+                                <input
+                                  type="text"
+                                  placeholder="MM/YY"
+                                  value={cardExpiry}
+                                  onChange={(e) => setCardExpiry(e.target.value)}
+                                  style={{
+                                    padding: "8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #d1d5db"
+                                  }}
+                                />
+                                <input
+                                  type="text"
+                                  placeholder="CVC"
+                                  value={cardCvc}
+                                  onChange={(e) => setCardCvc(e.target.value)}
+                                  style={{
+                                    padding: "8px",
+                                    borderRadius: "6px",
+                                    border: "1px solid #d1d5db"
+                                  }}
+                                />
+                              </div>
+                            </>
+                          )}
+
+                          {paymentMethod === "Bank Transfer" && (
+                            <input
+                              type="text"
+                              placeholder="Bank Slip / Transfer Reference ID"
+                              value={transferRef}
+                              onChange={(e) => setTransferRef(e.target.value)}
+                              style={{
+                                padding: "8px",
+                                borderRadius: "6px",
+                                border: "1px solid #d1d5db"
+                              }}
+                            />
+                          )}
+
+                          <div
+                            style={{
+                              display: "flex",
+                              gap: "8px",
+                              marginTop: "4px"
+                            }}
+                          >
+                            <button
+                              type="submit"
+                              disabled={confirmingId === booking.id}
+                              style={{
+                                flex: 1,
+                                padding: "11px 14px",
+                                backgroundColor: "#166534",
+                                color: "white",
+                                border: "none",
+                                borderRadius: "6px",
+                                fontWeight: "bold",
+                                cursor:
+                                  confirmingId === booking.id
+                                    ? "not-allowed"
+                                    : "pointer"
+                              }}
+                            >
+                              {confirmingId === booking.id
+                                ? "Processing Payment..."
+                                : `Pay & Confirm (Rs. ${pricing.advanceAmount.toLocaleString("en-LK")})`}
+                            </button>
+
+                            <button
+                              type="button"
+                              onClick={() => setOpenPaymentBookingId(null)}
+                              disabled={confirmingId === booking.id}
+                              style={{
+                                padding: "11px 14px",
+                                backgroundColor: "#e5e7eb",
+                                color: "#111827",
+                                border: "none",
+                                borderRadius: "6px",
+                                fontWeight: "bold",
+                                cursor: "pointer"
+                              }}
+                            >
+                              Cancel
+                            </button>
+                          </div>
+                        </form>
+                      )}
+                    </div>
+                  )}
+
+                {/* Confirmed Receipt Summary */}
+                {(booking.status === "Confirmed" || isCompleted) && (
+                  <div
+                    style={{
+                      marginTop: "12px",
+                      padding: "10px",
+                      backgroundColor: "#dcfce7",
+                      borderRadius: "6px",
+                      color: "#166534",
+                      fontSize: "13px"
+                    }}
+                  >
+                    <strong>
+                      ✓ 10% Advance Paid (Rs.{" "}
+                      {pricing.advanceAmount.toLocaleString("en-LK")})
+                    </strong>
+                    {advanceReceipts[booking.id]?.receiptId && (
+                      <div>
+                        Receipt No: {advanceReceipts[booking.id].receiptId}
+                      </div>
+                    )}
+                    {advanceReceipts[booking.id]?.paymentMethod && (
+                      <div>
+                        Method: {advanceReceipts[booking.id].paymentMethod}
+                        {advanceReceipts[booking.id]?.cardLast4
+                          ? ` •••• ${advanceReceipts[booking.id].cardLast4}`
+                          : ""}
+                        {advanceReceipts[booking.id]?.transferRef
+                          ? ` (Ref: ${advanceReceipts[booking.id].transferRef})`
+                          : ""}
+                      </div>
+                    )}
+                    <div>
+                      Remaining 90% Balance: Rs.{" "}
+                      {pricing.balanceAmount.toLocaleString("en-LK")}
+                    </div>
+                  </div>
+                )}
+              </section>
+
+              {/* DRIVER DETAILS BOX */}
+              <section style={infoBoxStyle}>
+                <h3 style={{ marginTop: 0, color: "#166534" }}>
                   Driver Details
                 </h3>
 
@@ -702,31 +1224,22 @@ function BookingsPage() {
                     </p>
 
                     <p>
-                      Vehicle:{" "}
-                      {selectedDriver?.vehicle ||
-                        "Not available"}
+                      Vehicle: {selectedDriver?.vehicle || "Not available"}
                     </p>
 
                     <p>
-                      Location:{" "}
-                      {selectedDriver?.location ||
-                        "Not available"}
+                      Location: {selectedDriver?.location || "Not available"}
                     </p>
 
                     <p>
                       Request Status:{" "}
                       <strong
-                        style={{
-                          color: statusColor(
-                            driverRequest.status
-                          )
-                        }}
+                        style={{ color: statusColor(driverRequest.status) }}
                       >
                         {driverRequest.status}
                       </strong>
                     </p>
 
-                    {/* Driver Countdown */}
                     {driverRequest.status === "Pending" && (
                       <div
                         style={{
@@ -746,7 +1259,6 @@ function BookingsPage() {
                         >
                           {driverCountdown}
                         </p>
-
                         <p style={{ marginBottom: 0 }}>
                           Waiting for driver confirmation...
                         </p>
@@ -754,9 +1266,10 @@ function BookingsPage() {
                     )}
 
                     {driverRequest.status === "Accepted" && (
-                      <p style={{ color: "#15803d" }}>
-                        Driver accepted your request.
-                        Your booking is confirmed.
+                      <p style={{ color: "#15803d", fontWeight: "bold" }}>
+                        {booking.status === "Confirmed" || isCompleted
+                          ? "✓ Driver accepted & 10% advance paid. Your booking is confirmed!"
+                          : "✓ Driver accepted! Please pay the 10% advance deposit above to confirm your booking."}
                       </p>
                     )}
 
@@ -768,12 +1281,10 @@ function BookingsPage() {
 
                     {driverRequest.status === "Expired" && (
                       <p style={{ color: "#b91c1c" }}>
-                        Driver did not respond within
-                        10 minutes.
+                        Driver did not respond within 10 minutes.
                       </p>
                     )}
 
-                    {/* Fallback Driver */}
                     {previousFailedDriver &&
                       ["Pending", "Accepted"].includes(
                         driverRequest.status
@@ -787,12 +1298,7 @@ function BookingsPage() {
                             backgroundColor: "#dcfce7"
                           }}
                         >
-                          <h4
-                            style={{
-                              marginTop: 0,
-                              color: "#166534"
-                            }}
-                          >
+                          <h4 style={{ marginTop: 0, color: "#166534" }}>
                             {driverRequest.status === "Accepted"
                               ? "Alternative Driver Accepted!"
                               : "Alternative Driver Request"}
@@ -800,23 +1306,15 @@ function BookingsPage() {
 
                           <p>
                             Previous Driver:{" "}
-                            <strong>
-                              {previousFailedDriver.driverName}
-                            </strong>
+                            <strong>{previousFailedDriver.driverName}</strong>
                           </p>
-
                           <p>
-                            Previous Status:{" "}
-                            {previousFailedDriver.status}
+                            Previous Status: {previousFailedDriver.status}
                           </p>
-
                           <p>
                             New Driver:{" "}
-                            <strong>
-                              {driverRequest.driverName}
-                            </strong>
+                            <strong>{driverRequest.driverName}</strong>
                           </p>
-
                           <p>
                             {driverRequest.status === "Accepted"
                               ? "Your new driver has accepted."
@@ -827,20 +1325,15 @@ function BookingsPage() {
 
                     {bookingDriverRequests.length > 1 && (
                       <details style={{ marginTop: "12px" }}>
-                        <summary>
-                          Previous driver requests
-                        </summary>
-
+                        <summary>Previous driver requests</summary>
                         <ul>
                           {bookingDriverRequests
                             .filter(
-                              (request) =>
-                                request.id !== driverRequest.id
+                              (request) => request.id !== driverRequest.id
                             )
                             .map((request) => (
                               <li key={request.id}>
-                                {request.driverName}:{" "}
-                                {request.status}
+                                {request.driverName}: {request.status}
                               </li>
                             ))}
                         </ul>
@@ -849,24 +1342,20 @@ function BookingsPage() {
 
                     {isCancelled && (
                       <p style={{ color: "#b91c1c" }}>
-                        Booking cancelled. Previous driver
-                        details are shown for reference.
+                        Booking cancelled. Previous driver details are shown
+                        for reference.
                       </p>
                     )}
                   </>
                 ) : (
-                  <p>
-                    No driver requested for this booking.
-                  </p>
+                  <p>No driver requested for this booking.</p>
                 )}
               </section>
 
               {/* FIND DRIVER BUTTON */}
               {!isCancelled &&
                 booking.status === "Pending" &&
-                !["Accepted", "Pending"].includes(
-                  driverRequest?.status
-                ) && (
+                !["Accepted", "Pending"].includes(driverRequest?.status) && (
                   <div style={{ marginTop: "15px" }}>
                     <Link
                       href={{
@@ -880,7 +1369,6 @@ function BookingsPage() {
                     >
                       Find a Driver
                     </Link>
-
                     <p
                       style={{
                         fontSize: "13px",
@@ -888,20 +1376,14 @@ function BookingsPage() {
                         marginTop: "8px"
                       }}
                     >
-                      View available drivers and send
-                      your request.
+                      View available drivers and send your request.
                     </p>
                   </div>
                 )}
 
               {/* TRANSLATOR DETAILS BOX */}
               <section style={infoBoxStyle}>
-                <h3
-                  style={{
-                    marginTop: 0,
-                    color: "#166534"
-                  }}
-                >
+                <h3 style={{ marginTop: 0, color: "#166534" }}>
                   Translator Details (Optional)
                 </h3>
 
@@ -909,37 +1391,26 @@ function BookingsPage() {
                   <>
                     <p>
                       Translator:{" "}
-                      <strong>
-                        {translatorRequest.translatorName}
-                      </strong>
+                      <strong>{translatorRequest.translatorName}</strong>
                     </p>
-
-                    <p>
-                      Languages:{" "}
-                      {translatorRequest.languages}
-                    </p>
-
+                    <p>Languages: {translatorRequest.languages}</p>
                     <p>
                       Daily Fee: Rs.{" "}
-                      {Number(
-                        translatorRequest.feePerDay
-                      ).toLocaleString("en-LK")}
+                      {Number(translatorRequest.feePerDay).toLocaleString(
+                        "en-LK"
+                      )}
                     </p>
-
                     <p>
                       Request Status:{" "}
                       <strong
                         style={{
-                          color: statusColor(
-                            translatorRequest.status
-                          )
+                          color: statusColor(translatorRequest.status)
                         }}
                       >
                         {translatorRequest.status}
                       </strong>
                     </p>
 
-                    {/* Translator Countdown */}
                     {translatorRequest.status === "Pending" && (
                       <div
                         style={{
@@ -959,7 +1430,6 @@ function BookingsPage() {
                         >
                           {translatorCountdown}
                         </p>
-
                         <p style={{ marginBottom: 0 }}>
                           Waiting for translator confirmation...
                         </p>
@@ -980,25 +1450,20 @@ function BookingsPage() {
 
                     {translatorRequest.status === "Expired" && (
                       <p style={{ color: "#b91c1c" }}>
-                        Translator did not respond within
-                        10 minutes.
+                        Translator did not respond within 10 minutes.
                       </p>
                     )}
 
                     {isCancelled && (
                       <p style={{ color: "#b91c1c" }}>
-                        This booking is cancelled.
-                        Previous translator requests are
-                        shown for reference only.
+                        This booking is cancelled. Previous translator requests
+                        are shown for reference only.
                       </p>
                     )}
 
                     {bookingTranslatorRequests.length > 1 && (
                       <details style={{ marginTop: "12px" }}>
-                        <summary>
-                          Previous translator requests
-                        </summary>
-
+                        <summary>Previous translator requests</summary>
                         <ul>
                           {bookingTranslatorRequests
                             .filter(
@@ -1007,8 +1472,7 @@ function BookingsPage() {
                             )
                             .map((request) => (
                               <li key={request.id}>
-                                {request.translatorName}:{" "}
-                                {request.status}
+                                {request.translatorName}: {request.status}
                               </li>
                             ))}
                         </ul>
@@ -1016,9 +1480,7 @@ function BookingsPage() {
                     )}
                   </>
                 ) : (
-                  <p>
-                    No translator requested for this booking.
-                  </p>
+                  <p>No translator requested for this booking.</p>
                 )}
               </section>
 
@@ -1030,7 +1492,8 @@ function BookingsPage() {
                       pathname: "/translators",
                       query: {
                         bookingId: booking.id,
-                        travelDate
+                        travelDate,
+                        destination: destinationLabel
                       }
                     }}
                     style={{
@@ -1040,7 +1503,6 @@ function BookingsPage() {
                   >
                     Find a Translator (Optional)
                   </Link>
-
                   <p
                     style={{
                       fontSize: "13px",
@@ -1048,66 +1510,64 @@ function BookingsPage() {
                       marginTop: "8px"
                     }}
                   >
-                    Use Booking ID {booking.id} and
-                    travel date {travelDate} on the
-                    translator page.
+                    Use Booking ID {booking.id} and travel date {travelDate} on
+                    the translator page.
                   </p>
                 </div>
               )}
 
+              {/* RATINGS AND REVIEWS (ONLY AFTER TRIP IS COMPLETED) */}
+              <section style={infoBoxStyle}>
+                <h3 style={{ color: "#166534" }}>Ratings & Reviews</h3>
 
+                {!isCompleted ? (
+                  <p style={{ color: "#6b7280" }}>
+                    {isCancelled
+                      ? "Cancelled bookings cannot be reviewed."
+                      : "Reviews are unlocked only after your trip is marked Completed."}
+                  </p>
+                ) : (
+                  <>
+                    {eligibility?.driverReviewed && (
+                      <p style={{ color: "#15803d" }}>
+                        ✓ You have already reviewed your driver.
+                      </p>
+                    )}
 
-{/* RATINGS AND REVIEWS */}
-<section style={infoBoxStyle}>
-  <h3 style={{ color: "#166534" }}>
-    Ratings & Reviews
-  </h3>
+                    {eligibility?.canReviewDriver && (
+                      <ReviewForm
+                        bookingId={booking.id}
+                        reviewerType="Driver"
+                        onSubmitted={loadReviewEligibility}
+                      />
+                    )}
 
-  {eligibility?.driverReviewed && (
-    <p style={{ color: "#15803d" }}>
-      ✓ You have already reviewed your driver.
-    </p>
-  )}
+                    {eligibility?.translatorReviewed && (
+                      <p style={{ color: "#15803d" }}>
+                        ✓ You have already reviewed your translator.
+                      </p>
+                    )}
 
-  {eligibility?.canReviewDriver && (
-    <ReviewForm
-      bookingId={booking.id}
-      reviewerType="Driver"
-      onSubmitted={loadReviewEligibility}
-    />
-  )}
+                    {eligibility?.canReviewTranslator && (
+                      <ReviewForm
+                        bookingId={booking.id}
+                        reviewerType="Translator"
+                        onSubmitted={loadReviewEligibility}
+                      />
+                    )}
 
-  {eligibility?.translatorReviewed && (
-    <p style={{ color: "#15803d" }}>
-      ✓ You have already reviewed your translator.
-    </p>
-  )}
-
-  {eligibility?.canReviewTranslator && (
-    <ReviewForm
-      bookingId={booking.id}
-      reviewerType="Translator"
-      onSubmitted={loadReviewEligibility}
-    />
-  )}
-
-  {!eligibility?.canReviewDriver &&
-    !eligibility?.canReviewTranslator &&
-    !eligibility?.driverReviewed &&
-    !eligibility?.translatorReviewed && (
-      <p style={{ color: "#6b7280" }}>
-        {isCancelled
-          ? "Cancelled bookings cannot be reviewed."
-          : "Reviews will be available after your travel date, for accepted drivers and translators."}
-      </p>
-    )}
-</section>
-
-
-
-
-
-
+                    {!eligibility?.canReviewDriver &&
+                      !eligibility?.canReviewTranslator &&
+                      !eligibility?.driverReviewed &&
+                      !eligibility?.translatorReviewed && (
+                        <p style={{ color: "#6b7280" }}>
+                          No eligible driver or translator review available for
+                          this completed booking.
+                        </p>
+                      )}
+                  </>
+                )}
+              </section>
 
               {/* CANCEL BOOKING */}
               {canCancel && (
@@ -1123,9 +1583,7 @@ function BookingsPage() {
                       border: "none",
                       borderRadius: "6px",
                       cursor:
-                        loadingId !== null
-                          ? "not-allowed"
-                          : "pointer"
+                        loadingId !== null ? "not-allowed" : "pointer"
                     }}
                   >
                     {loadingId === booking.id

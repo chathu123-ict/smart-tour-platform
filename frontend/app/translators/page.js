@@ -1,8 +1,7 @@
-
 "use client";
 
 import Link from "next/link";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import RatingDisplay from "../components/RatingDisplay";
 
 const API = "http://127.0.0.1:5000";
@@ -19,49 +18,150 @@ const languages = [
   "Korean",
   "Arabic",
   "Spanish",
-  "Russian",
+  "Russian"
 ];
+
+const DISTRICT_COORDS = {
+  Colombo: { lat: 6.9271, lng: 79.8612 },
+  Gampaha: { lat: 7.0873, lng: 79.999 },
+  Kalutara: { lat: 6.5854, lng: 79.9607 },
+  Kandy: { lat: 7.2906, lng: 80.6337 },
+  Matale: { lat: 7.4675, lng: 80.6234 },
+  "Nuwara Eliya": { lat: 6.9497, lng: 80.7891 },
+  Galle: { lat: 6.0535, lng: 80.221 },
+  Matara: { lat: 5.9549, lng: 80.555 },
+  Hambantota: { lat: 6.1429, lng: 81.1212 },
+  Jaffna: { lat: 9.6615, lng: 80.0255 },
+  Kilinochchi: { lat: 9.3803, lng: 80.377 },
+  Mannar: { lat: 8.981, lng: 79.9044 },
+  Vavuniya: { lat: 8.7542, lng: 80.4982 },
+  Mullaitivu: { lat: 9.2671, lng: 80.8142 },
+  Batticaloa: { lat: 7.731, lng: 81.6747 },
+  Ampara: { lat: 7.2975, lng: 81.682 },
+  Trincomalee: { lat: 8.5874, lng: 81.2152 },
+  Kurunegala: { lat: 7.4863, lng: 80.3647 },
+  Puttalam: { lat: 8.0362, lng: 79.8283 },
+  Anuradhapura: { lat: 8.3114, lng: 80.4037 },
+  Polonnaruwa: { lat: 7.9403, lng: 81.0188 },
+  Badulla: { lat: 6.9934, lng: 81.055 },
+  Monaragala: { lat: 6.8728, lng: 81.3507 },
+  Ratnapura: { lat: 6.6828, lng: 80.3992 },
+  Kegalle: { lat: 7.2513, lng: 80.3464 }
+};
+
+function parseLatLng(text) {
+  if (!text) return null;
+  const m = String(text).match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+}
+
+function resolveCoords(value) {
+  if (!value) return null;
+  const parsed = parseLatLng(value);
+  if (parsed) return parsed;
+
+  const lower = String(value).toLowerCase();
+  for (const [dist, coords] of Object.entries(DISTRICT_COORDS)) {
+    if (lower.includes(dist.toLowerCase())) {
+      return coords;
+    }
+  }
+  return null;
+}
+
+function haversineKm(a, b) {
+  if (!a || !b) return null;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s1 =
+    Math.sin(dLat / 2) * Math.sin(dLat / 2) +
+    Math.cos(toRad(a.lat)) *
+      Math.cos(toRad(b.lat)) *
+      Math.sin(dLng / 2) *
+      Math.sin(dLng / 2);
+  return Math.round(R * 2 * Math.atan2(Math.sqrt(s1), Math.sqrt(1 - s1)) * 10) / 10;
+}
 
 export default function TranslatorsPage() {
   const [travelDate, setTravelDate] = useState("");
   const [language, setLanguage] = useState("");
   const [bookingId, setBookingId] = useState("");
+  const [destinationText, setDestinationText] = useState("");
+  const [sortByNearest, setSortByNearest] = useState(true);
 
   const [translators, setTranslators] = useState([]);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState("");
-  const [showUnavailable, setShowUnavailable] =
-    useState(false);
+  const [showUnavailable, setShowUnavailable] = useState(false);
 
   const [sendingId, setSendingId] = useState(null);
   const [requestMessage, setRequestMessage] = useState("");
-  const [requestSuccess, setRequestSuccess] =
-    useState(false);
-
-
-  const [autoFallbackEnabled, setAutoFallbackEnabled] =
-  useState(false);
-
-
-  
+  const [requestSuccess, setRequestSuccess] = useState(false);
+  const [autoFallbackEnabled, setAutoFallbackEnabled] = useState(false);
 
   // Read booking details from URL
   useEffect(() => {
-    const params = new URLSearchParams(
-      window.location.search
-    );
-
+    const params = new URLSearchParams(window.location.search);
     const id = params.get("bookingId");
     const date = params.get("travelDate");
+    const dest = params.get("destination");
 
     if (id && /^\d+$/.test(id) && Number(id) > 0) {
       setBookingId(id);
     }
-
     if (date && /^\d{4}-\d{2}-\d{2}$/.test(date)) {
       setTravelDate(date);
     }
+    if (dest) {
+      setDestinationText(dest);
+    }
   }, []);
+
+  // Load destination context from booking if available
+  useEffect(() => {
+    if (!bookingId) return;
+    let active = true;
+
+    async function loadBookingDestination() {
+      try {
+        const res = await fetch(`${API}/api/bookings`, {
+          credentials: "include",
+          cache: "no-store"
+        });
+        if (!res.ok) return;
+        const list = await res.json();
+        if (!Array.isArray(list) || !active) return;
+
+        const found = list.find((b) => Number(b.id) === Number(bookingId));
+        if (found) {
+          const dest =
+            found.destination ||
+            found.dropoffLocation ||
+            found.tourLocation ||
+            found.pickupDistrict ||
+            "";
+          if (dest && !destinationText) {
+            setDestinationText(dest);
+          }
+          if (found.travelDate && !travelDate) {
+            setTravelDate(String(found.travelDate).slice(0, 10));
+          }
+        }
+      } catch {
+        // ignore
+      }
+    }
+
+    loadBookingDestination();
+    return () => {
+      active = false;
+    };
+  }, [bookingId]);
 
   // Load translators
   useEffect(() => {
@@ -81,7 +181,6 @@ export default function TranslatorsPage() {
 
       try {
         const params = new URLSearchParams();
-
         params.set("travelDate", travelDate);
         params.set("includeUnavailable", "true");
 
@@ -94,16 +193,14 @@ export default function TranslatorsPage() {
           {
             cache: "no-store",
             credentials: "include",
-            signal: controller.signal,
+            signal: controller.signal
           }
         );
 
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to load translators"
-          );
+          throw new Error(data.message || "Failed to load translators");
         }
 
         if (!Array.isArray(data)) {
@@ -125,11 +222,9 @@ export default function TranslatorsPage() {
     }
 
     loadTranslators();
-
     return () => controller.abort();
   }, [travelDate, language]);
 
-  // Check translator availability
   function isAvailable(translator) {
     return (
       translator.availableForDate === true ||
@@ -137,15 +232,39 @@ export default function TranslatorsPage() {
     );
   }
 
-  const availableTranslators = translators.filter(
+  const destCoords = useMemo(
+    () => resolveCoords(destinationText),
+    [destinationText]
+  );
+
+  const enrichedAndSortedTranslators = useMemo(() => {
+    const withDist = translators.map((t) => {
+      const tCoords = resolveCoords(t.location || t.district || "");
+      const distKm =
+        destCoords && tCoords ? haversineKm(destCoords, tCoords) : null;
+      return { ...t, approxDistanceKm: distKm };
+    });
+
+    if (!sortByNearest || !destCoords) {
+      return withDist;
+    }
+
+    return [...withDist].sort((a, b) => {
+      if (a.approxDistanceKm === null && b.approxDistanceKm === null) return 0;
+      if (a.approxDistanceKm === null) return 1;
+      if (b.approxDistanceKm === null) return -1;
+      return a.approxDistanceKm - b.approxDistanceKm;
+    });
+  }, [translators, destCoords, sortByNearest]);
+
+  const availableTranslators = enrichedAndSortedTranslators.filter(
     isAvailable
   );
 
   const displayedTranslators = showUnavailable
-    ? translators
+    ? enrichedAndSortedTranslators
     : availableTranslators;
 
-  // Send translator request
   async function requestTranslator(translatorId) {
     const id = Number(bookingId);
 
@@ -153,48 +272,38 @@ export default function TranslatorsPage() {
     setRequestSuccess(false);
 
     if (!Number.isSafeInteger(id) || id < 1) {
-      setRequestMessage(
-        "Please enter a valid Booking ID"
-      );
+      setRequestMessage("Please enter a valid Booking ID");
       return;
     }
 
     if (!travelDate) {
-      setRequestMessage(
-        "Please select your booking travel date"
-      );
+      setRequestMessage("Please select your booking travel date");
       return;
     }
 
     setSendingId(translatorId);
 
     try {
-      const response = await fetch(
-        `${API}/api/translator-requests`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json",
-          },
-          credentials: "include",
-          body: JSON.stringify({
-            bookingId: id,
-            translatorId,
-            autoFallbackEnabled
-          }),
-        }
-      );
+      const response = await fetch(`${API}/api/translator-requests`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          bookingId: id,
+          translatorId,
+          autoFallbackEnabled
+        })
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Translator request failed"
-        );
+        throw new Error(data.message || "Translator request failed");
       }
 
       setRequestSuccess(true);
-
       setRequestMessage(
         `Translator request #${data.request.id} sent successfully! Status: Pending`
       );
@@ -211,42 +320,42 @@ export default function TranslatorsPage() {
     borderRadius: "5px",
     width: "100%",
     marginTop: "8px",
-    boxSizing: "border-box",
+    boxSizing: "border-box"
   };
 
   return (
     <main
       style={{
         padding: "40px",
-        fontFamily: "Arial",
+        fontFamily: "Arial"
       }}
     >
-      
-<div style={{
-  display: "flex",
-  gap: "12px",
-  flexWrap: "wrap",
-  marginBottom: "30px"
-}}>
-  <Link href="/" className="back-btn">
-    ← Back to Home
-  </Link>
+      <div
+        style={{
+          display: "flex",
+          gap: "12px",
+          flexWrap: "wrap",
+          marginBottom: "30px"
+        }}
+      >
+        <Link href="/" className="back-btn">
+          ← Back to Home
+        </Link>
 
-  <Link
-    href="/bookings"
-    className="back-btn"
-    style={{ backgroundColor: "#2563eb" }}
-  >
-    ← Back to Booking Dashboard
-  </Link>
-</div>
-
+        <Link
+          href="/bookings"
+          className="back-btn"
+          style={{ backgroundColor: "#2563eb" }}
+        >
+          ← Back to Booking Dashboard
+        </Link>
+      </div>
 
       <h1>Our Translators</h1>
 
       <p>
-        Select a travel date to check translator
-        availability.
+        Translators are ordered closest to your <strong>Trip Destination</strong>{" "}
+        so they can meet you locally without extra travel fees.
       </p>
 
       {/* Booking Details */}
@@ -255,15 +364,12 @@ export default function TranslatorsPage() {
           backgroundColor: "#f3f4f6",
           padding: "20px",
           borderRadius: "10px",
-          marginBottom: "25px",
+          marginBottom: "25px"
         }}
       >
         <h3>Request a Translator</h3>
 
-        <p>
-          Enter your active Tour Booking ID to request
-          a translator.
-        </p>
+        <p>Enter your active Tour Booking ID to request a translator.</p>
 
         <label htmlFor="bookingId">
           <strong>Booking ID:</strong>
@@ -281,56 +387,46 @@ export default function TranslatorsPage() {
           }}
           style={{
             ...inputStyle,
-            maxWidth: "300px",
+            maxWidth: "300px"
           }}
         />
 
         <label
-  style={{
-    display: "flex",
-    alignItems: "flex-start",
-    gap: "10px",
-    marginTop: "15px",
-    marginBottom: "15px"
-  }}
->
-  <input
-    type="checkbox"
-    checked={autoFallbackEnabled}
-    onChange={(e) =>
-      setAutoFallbackEnabled(e.target.checked)
-    }
-  />
+          style={{
+            display: "flex",
+            alignItems: "flex-start",
+            gap: "10px",
+            marginTop: "15px",
+            marginBottom: "15px"
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={autoFallbackEnabled}
+            onChange={(e) => setAutoFallbackEnabled(e.target.checked)}
+          />
 
-  <span>
-    <strong>
-      Automatically find another translator
-    </strong>
-
-    <small style={{ display: "block", marginTop: "5px" }}>
-      If my selected translator rejects or does not
-      respond within 10 minutes, I agree to send a
-      request to another available translator.
-      The new translator must accept first.
-    </small>
-  </span>
-</label>
+          <span>
+            <strong>Automatically find another translator</strong>
+            <small style={{ display: "block", marginTop: "5px" }}>
+              If my selected translator rejects or does not respond within 10
+              minutes, I agree to send a request to another available
+              translator. The new translator must accept first.
+            </small>
+          </span>
+        </label>
 
         <p style={{ fontSize: "13px" }}>
           You can find your Booking ID in the{" "}
-          <Link href="/bookings">
-            Booking Dashboard
-          </Link>.
+          <Link href="/bookings">Booking Dashboard</Link>.
         </p>
 
         {requestMessage && (
           <p
             role="status"
             style={{
-              color: requestSuccess
-                ? "green"
-                : "red",
-              fontWeight: "bold",
+              color: requestSuccess ? "green" : "red",
+              fontWeight: "bold"
             }}
           >
             {requestMessage}
@@ -344,24 +440,21 @@ export default function TranslatorsPage() {
           display: "flex",
           flexWrap: "wrap",
           gap: "20px",
-          marginBottom: "25px",
+          marginBottom: "25px"
         }}
       >
         <div>
           <label htmlFor="travelDate">
             <strong>Travel Date:</strong>
           </label>
-
           <input
             id="travelDate"
             type="date"
             value={travelDate}
-            onChange={(e) =>
-              setTravelDate(e.target.value)
-            }
+            onChange={(e) => setTravelDate(e.target.value)}
             style={{
               ...inputStyle,
-              minWidth: "200px",
+              minWidth: "200px"
             }}
           />
         </div>
@@ -370,20 +463,16 @@ export default function TranslatorsPage() {
           <label htmlFor="language">
             <strong>Language:</strong>
           </label>
-
           <select
             id="language"
             value={language}
-            onChange={(e) =>
-              setLanguage(e.target.value)
-            }
+            onChange={(e) => setLanguage(e.target.value)}
             style={{
               ...inputStyle,
-              minWidth: "200px",
+              minWidth: "200px"
             }}
           >
             <option value="">All Languages</option>
-
             {languages.map((lang) => (
               <option key={lang} value={lang}>
                 {lang}
@@ -391,131 +480,145 @@ export default function TranslatorsPage() {
             ))}
           </select>
         </div>
+
+        <div>
+          <label htmlFor="destinationFilter">
+            <strong>Trip Destination (Nearest First):</strong>
+          </label>
+          <input
+            id="destinationFilter"
+            type="text"
+            placeholder="e.g. Kandy, Sigiriya, Ella"
+            value={destinationText}
+            onChange={(e) => setDestinationText(e.target.value)}
+            style={{
+              ...inputStyle,
+              minWidth: "220px"
+            }}
+          />
+        </div>
       </div>
 
+      {destCoords && (
+        <label
+          style={{
+            display: "inline-flex",
+            alignItems: "center",
+            gap: "8px",
+            marginBottom: "15px",
+            marginRight: "20px"
+          }}
+        >
+          <input
+            type="checkbox"
+            checked={sortByNearest}
+            onChange={(e) => setSortByNearest(e.target.checked)}
+          />
+          Sort closest to destination ({destinationText})
+        </label>
+      )}
+
       {!travelDate && (
-        <p>
-          Please select a travel date to view
-          available translators.
-        </p>
+        <p>Please select a travel date to view available translators.</p>
       )}
 
       {loading && <p>Loading translators...</p>}
 
-      {error && (
-        <p style={{ color: "red" }}>{error}</p>
-      )}
+      {error && <p style={{ color: "red" }}>{error}</p>}
 
       {travelDate && !loading && !error && (
         <>
-          <h3>
-            Available Translators:{" "}
-            {availableTranslators.length}
-          </h3>
+          <h3>Available Translators: {availableTranslators.length}</h3>
 
           <label
             style={{
               display: "block",
-              marginBottom: "20px",
+              marginBottom: "20px"
             }}
           >
             <input
               type="checkbox"
               checked={showUnavailable}
-              onChange={(e) =>
-                setShowUnavailable(e.target.checked)
-              }
+              onChange={(e) => setShowUnavailable(e.target.checked)}
             />{" "}
             Show unavailable translators too
           </label>
 
           {displayedTranslators.length === 0 ? (
             <p>
-              No translators found for the selected
-              date and language.
+              No translators found for the selected date and language.
             </p>
           ) : (
             <div className="tour-grid">
-              {displayedTranslators.map(
-                (translator) => {
-                  const available =
-                    isAvailable(translator);
+              {displayedTranslators.map((translator) => {
+                const available = isAvailable(translator);
 
-                  return (
-                    <div
-                      key={translator.id}
-                      className="tour-card"
-                    >
-                      <h3>{translator.name}</h3>
+                return (
+                  <div key={translator.id} className="tour-card">
+                    <h3>{translator.name}</h3>
 
+                    <p>
+                      <strong>Languages:</strong> {translator.languages}
+                    </p>
+
+                    {(translator.location || translator.district) && (
                       <p>
-                        <strong>Languages:</strong>{" "}
-                        {translator.languages}
+                        <strong>Base Area:</strong>{" "}
+                        {translator.location || translator.district}
                       </p>
+                    )}
 
-                      <p>
-                        <strong>Daily Fee:</strong>{" "}
-                        Rs.{" "}
-                        {Number(
-                          translator.feePerDay
-                        ).toLocaleString("en-LK")}
+                    {translator.approxDistanceKm !== null && (
+                      <p style={{ color: "#166534", fontWeight: "bold" }}>
+                        Approx. {translator.approxDistanceKm} km from destination
                       </p>
+                    )}
 
-                      <p>
-                        <strong>Status:</strong>{" "}
-                        <strong
-                          style={{
-                            color: available
-                              ? "green"
-                              : "red",
-                          }}
-                        >
-                          {available
-                            ? "Available"
-                            : "Unavailable"}
-                        </strong>
-                      </p>
+                    <p>
+                      <strong>Daily Fee:</strong> Rs.{" "}
+                      {Number(translator.feePerDay).toLocaleString("en-LK")}
+                    </p>
 
-                      <RatingDisplay type="translator" personId={translator.id} />
-
-                      <button
-                        type="button"
-                        disabled={
-                          !available ||
-                          sendingId !== null
-                        }
-                        onClick={() =>
-                          requestTranslator(
-                            translator.id
-                          )
-                        }
+                    <p>
+                      <strong>Status:</strong>{" "}
+                      <strong
                         style={{
-                          padding: "12px",
-                          width: "100%",
-                          marginTop: "10px",
-                          backgroundColor: available
-                            ? "#166534"
-                            : "#9ca3af",
-                          color: "white",
-                          border: "none",
-                          borderRadius: "6px",
-                          cursor:
-                            available &&
-                            sendingId === null
-                              ? "pointer"
-                              : "not-allowed",
+                          color: available ? "green" : "red"
                         }}
                       >
-                        {sendingId === translator.id
-                          ? "Sending Request..."
-                          : available
-                          ? "Request Translator"
-                          : "Unavailable"}
-                      </button>
-                    </div>
-                  );
-                }
-              )}
+                        {available ? "Available" : "Unavailable"}
+                      </strong>
+                    </p>
+
+                    <RatingDisplay type="translator" personId={translator.id} />
+
+                    <button
+                      type="button"
+                      disabled={!available || sendingId !== null}
+                      onClick={() => requestTranslator(translator.id)}
+                      style={{
+                        padding: "12px",
+                        width: "100%",
+                        marginTop: "10px",
+                        backgroundColor: available ? "#166534" : "#9ca3af",
+                        color: "white",
+                        border: "none",
+                        borderRadius: "6px",
+                        cursor:
+                          available && sendingId === null
+                            ? "pointer"
+                            : "not-allowed"
+                      }}
+                    >
+                      {sendingId === translator.id
+                        ? "Sending Request..."
+                        : available
+                        ? "Request Translator"
+                        : "Unavailable"}
+                    </button>
+                  </div>
+                );
+              })}
             </div>
           )}
         </>

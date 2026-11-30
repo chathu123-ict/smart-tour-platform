@@ -1,4 +1,3 @@
-
 "use client";
 
 import Link from "next/link";
@@ -6,6 +5,70 @@ import { useEffect, useState } from "react";
 import RatingDisplay from "../components/RatingDisplay";
 
 const API = "http://127.0.0.1:5000";
+
+const TOWN_COORDS = {
+  colombo: { lat: 6.9271, lng: 79.8612 },
+  kandy: { lat: 7.2906, lng: 80.6337 },
+  peradeniya: { lat: 7.2699, lng: 80.5938 },
+  galle: { lat: 6.0535, lng: 80.221 },
+  ella: { lat: 6.8667, lng: 81.0466 },
+  sigiriya: { lat: 7.957, lng: 80.7603 },
+  dambulla: { lat: 7.8731, lng: 80.6511 },
+  "nuwara eliya": { lat: 6.9497, lng: 80.7891 },
+  jaffna: { lat: 9.6615, lng: 80.0255 },
+  kurunegala: { lat: 7.4863, lng: 80.3647 },
+  matara: { lat: 5.9549, lng: 80.555 },
+  anuradhapura: { lat: 8.3114, lng: 80.4037 },
+  negombo: { lat: 7.2008, lng: 79.8737 },
+  kegalle: { lat: 7.2513, lng: 80.3464 },
+  ratnapura: { lat: 6.6828, lng: 80.3992 },
+  badulla: { lat: 6.9934, lng: 81.055 },
+  trincomalee: { lat: 8.5874, lng: 81.2152 },
+  batticaloa: { lat: 7.731, lng: 81.6747 },
+  hambantota: { lat: 6.1241, lng: 81.1185 },
+  kalutara: { lat: 6.5854, lng: 79.9607 },
+  gampaha: { lat: 7.0873, lng: 79.9924 },
+  matale: { lat: 7.4675, lng: 80.6234 },
+  polonnaruwa: { lat: 7.9403, lng: 81.0188 },
+  puttalam: { lat: 8.0362, lng: 79.8283 },
+  monaragala: { lat: 6.8728, lng: 81.3507 },
+  ampara: { lat: 7.2975, lng: 81.6747 },
+  vavuniya: { lat: 8.7542, lng: 80.4982 },
+  mannar: { lat: 8.981, lng: 79.9044 },
+  kilinochchi: { lat: 9.3803, lng: 80.377 },
+  mullaitivu: { lat: 9.2671, lng: 80.8142 }
+};
+
+function parseCoords(val) {
+  if (!val) return null;
+  const m = String(val).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+  if (m) {
+    const lat = Number(m[1]);
+    const lng = Number(m[2]);
+    if (Number.isFinite(lat) && Number.isFinite(lng)) {
+      return { lat, lng };
+    }
+  }
+  const key = String(val).trim().toLowerCase();
+  if (TOWN_COORDS[key]) return TOWN_COORDS[key];
+  for (const [name, coords] of Object.entries(TOWN_COORDS)) {
+    if (key.includes(name)) return coords;
+  }
+  return null;
+}
+
+function haversineKm(a, b) {
+  if (!a || !b) return null;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const s1 = Math.sin(dLat / 2);
+  const s2 = Math.sin(dLng / 2);
+  const h =
+    s1 * s1 + Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * s2 * s2;
+  return Math.round(2 * R * Math.asin(Math.min(1, Math.sqrt(h))) * 10) / 10;
+}
 
 export default function DriversPage() {
   const [travelDate, setTravelDate] = useState("");
@@ -23,12 +86,8 @@ export default function DriversPage() {
   const [message, setMessage] = useState("");
   const [requestSuccess, setRequestSuccess] = useState(false);
 
-  // Get Booking ID and date from URL.
   useEffect(() => {
-    const params = new URLSearchParams(
-      window.location.search
-    );
-
+    const params = new URLSearchParams(window.location.search);
     const id = params.get("bookingId");
     const date = params.get("travelDate");
 
@@ -41,7 +100,6 @@ export default function DriversPage() {
     }
   }, []);
 
-  // Load customer bookings.
   useEffect(() => {
     let active = true;
 
@@ -87,16 +145,13 @@ export default function DriversPage() {
 
   const selectedBooking = bookings.find(
     (booking) =>
-      Number(bookingId) > 0 &&
-      Number(booking.id) === Number(bookingId)
+      Number(bookingId) > 0 && Number(booking.id) === Number(bookingId)
   );
 
   const bookingDate = selectedBooking
     ? String(selectedBooking.travelDate).slice(0, 10)
     : "";
 
-  // Only use district matching when the selected
-  // booking belongs to this customer and dates match.
   const matchingBookingId =
     selectedBooking &&
     selectedBooking.status === "Pending" &&
@@ -104,7 +159,6 @@ export default function DriversPage() {
       ? selectedBooking.id
       : null;
 
-  // Load available drivers with district matching.
   useEffect(() => {
     if (!travelDate || bookingsLoading) {
       setDrivers([]);
@@ -124,9 +178,7 @@ export default function DriversPage() {
         )}`;
 
         if (matchingBookingId) {
-          url += `&bookingId=${encodeURIComponent(
-            matchingBookingId
-          )}`;
+          url += `&bookingId=${encodeURIComponent(matchingBookingId)}`;
         }
 
         const response = await fetch(url, {
@@ -138,9 +190,7 @@ export default function DriversPage() {
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to load drivers"
-          );
+          throw new Error(data.message || "Failed to load drivers");
         }
 
         if (!Array.isArray(data)) {
@@ -222,28 +272,23 @@ export default function DriversPage() {
     setSendingId(driverId);
 
     try {
-      const response = await fetch(
-        `${API}/api/driver-requests`,
-        {
-          method: "POST",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          credentials: "include",
-          body: JSON.stringify({
-            bookingId: Number(bookingId),
-            driverId: Number(driverId),
-            autoFallbackEnabled: autoFallback
-          })
-        }
-      );
+      const response = await fetch(`${API}/api/driver-requests`, {
+        method: "POST",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        credentials: "include",
+        body: JSON.stringify({
+          bookingId: Number(bookingId),
+          driverId: Number(driverId),
+          autoFallbackEnabled: autoFallback
+        })
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to request driver"
-        );
+        throw new Error(data.message || "Failed to request driver");
       }
 
       setRequestSuccess(true);
@@ -257,16 +302,60 @@ export default function DriversPage() {
     }
   }
 
-  const availableDrivers = drivers.filter(
-    (driver) => Boolean(driver.availableForDate)
+  const pickupCoords = matchingBookingId
+    ? parseCoords(selectedBooking?.pickupLocation) ||
+      parseCoords(selectedBooking?.pickupDistrict)
+    : null;
+
+  const driversWithDistance = drivers.map((driver) => {
+    const dist =
+      driver.distanceFromPickupKm != null
+        ? Number(driver.distanceFromPickupKm)
+        : pickupCoords
+        ? haversineKm(
+            pickupCoords,
+            parseCoords(driver.location) || parseCoords(driver.district)
+          )
+        : null;
+
+    return {
+      ...driver,
+      computedDistanceKm: dist
+    };
+  });
+
+  const sortedDrivers = [...driversWithDistance].sort((a, b) => {
+    if (Boolean(a.availableForDate) !== Boolean(b.availableForDate)) {
+      return a.availableForDate ? -1 : 1;
+    }
+
+    if (a.computedDistanceKm != null && b.computedDistanceKm != null) {
+      if (a.computedDistanceKm !== b.computedDistanceKm) {
+        return a.computedDistanceKm - b.computedDistanceKm;
+      }
+    } else if (a.computedDistanceKm != null) {
+      return -1;
+    } else if (b.computedDistanceKm != null) {
+      return 1;
+    }
+
+    if (Boolean(a.sameDistrict) !== Boolean(b.sameDistrict)) {
+      return a.sameDistrict ? -1 : 1;
+    }
+
+    return Number(a.id) - Number(b.id);
+  });
+
+  const availableDrivers = sortedDrivers.filter((driver) =>
+    Boolean(driver.availableForDate)
   );
 
   const displayedDrivers = showUnavailable
-    ? drivers
+    ? sortedDrivers
     : availableDrivers;
 
-  const sameDistrictCount = availableDrivers.filter(
-    (driver) => Boolean(driver.sameDistrict)
+  const sameDistrictCount = availableDrivers.filter((driver) =>
+    Boolean(driver.sameDistrict)
   ).length;
 
   return (
@@ -277,7 +366,6 @@ export default function DriversPage() {
         minHeight: "100vh"
       }}
     >
-      {/* Navigation */}
       <div
         style={{
           display: "flex",
@@ -302,11 +390,10 @@ export default function DriversPage() {
       <h1>Our Drivers</h1>
 
       <p>
-        Find available drivers for your tour.
-        Drivers from your pickup district appear first.
+        Find available drivers for your tour. Drivers closest to your pickup
+        location appear first.
       </p>
 
-      {/* Booking details */}
       <div
         style={{
           backgroundColor: "#f3f4f6",
@@ -317,9 +404,7 @@ export default function DriversPage() {
       >
         <h3>Request a Driver</h3>
 
-        <p>
-          Enter your active Tour Booking ID.
-        </p>
+        <p>Enter your active Tour Booking ID.</p>
 
         <label htmlFor="bookingId">
           <strong>Booking ID</strong>
@@ -350,31 +435,33 @@ export default function DriversPage() {
             }}
           >
             <p>
-              <strong>Tour:</strong>{" "}
-              {selectedBooking.tourName}
+              <strong>Tour:</strong> {selectedBooking.tourName}
             </p>
 
             <p>
-              <strong>Travel Date:</strong>{" "}
-              {bookingDate}
+              <strong>Travel Date:</strong> {bookingDate}
             </p>
 
+            {selectedBooking.pickupLocation && (
+              <p>
+                <strong>Pickup Point:</strong> {selectedBooking.pickupLocation}
+              </p>
+            )}
+
             <p>
-              <strong>Status:</strong>{" "}
-              {selectedBooking.status}
+              <strong>Status:</strong> {selectedBooking.status}
             </p>
 
             {matchingBookingId && (
               <p style={{ color: "#166534" }}>
                 <strong>
-                  District matching enabled for this booking.
+                  Sorted nearest-first from your pickup location.
                 </strong>
               </p>
             )}
           </div>
         )}
 
-        {/* Automatic fallback permission */}
         <label
           style={{
             display: "flex",
@@ -388,15 +475,11 @@ export default function DriversPage() {
             type="checkbox"
             checked={autoFallback}
             disabled={requestSuccess || sendingId !== null}
-            onChange={(e) =>
-              setAutoFallback(e.target.checked)
-            }
+            onChange={(e) => setAutoFallback(e.target.checked)}
           />
 
           <span>
-            <strong>
-              Automatically find another driver
-            </strong>
+            <strong>Automatically find another driver</strong>
 
             <small
               style={{
@@ -405,9 +488,8 @@ export default function DriversPage() {
                 lineHeight: "1.6"
               }}
             >
-              If my selected driver rejects or does not
-              respond within 10 minutes, I agree to send
-              a request to another available driver.
+              If my selected driver rejects or does not respond within 10
+              minutes, I agree to send a request to another available driver.
               The new driver must accept first.
             </small>
           </span>
@@ -415,9 +497,7 @@ export default function DriversPage() {
 
         <p style={{ fontSize: "13px", marginTop: "15px" }}>
           Find your Booking ID in the{" "}
-          <Link href="/bookings">
-            Booking Dashboard
-          </Link>.
+          <Link href="/bookings">Booking Dashboard</Link>.
         </p>
 
         {message && (
@@ -427,28 +507,21 @@ export default function DriversPage() {
               padding: "12px",
               marginTop: "15px",
               borderRadius: "8px",
-              backgroundColor: requestSuccess
-                ? "#dcfce7"
-                : "#fee2e2",
-              color: requestSuccess
-                ? "#166534"
-                : "#991b1b"
+              backgroundColor: requestSuccess ? "#dcfce7" : "#fee2e2",
+              color: requestSuccess ? "#166534" : "#991b1b"
             }}
           >
             <strong>{message}</strong>
 
             {requestSuccess && (
               <p>
-                <Link href="/bookings">
-                  View Booking Status →
-                </Link>
+                <Link href="/bookings">View Booking Status →</Link>
               </p>
             )}
           </div>
         )}
       </div>
 
-      {/* Travel date */}
       <div style={{ marginBottom: "25px" }}>
         <label htmlFor="travelDate">
           <strong>Travel Date: </strong>
@@ -467,28 +540,17 @@ export default function DriversPage() {
         />
       </div>
 
-      {!travelDate && (
-        <p>Please select a travel date.</p>
-      )}
+      {!travelDate && <p>Please select a travel date.</p>}
 
       {loading && <p>Loading drivers...</p>}
 
-      {bookingsLoading && (
-        <p>Checking your bookings...</p>
-      )}
+      {bookingsLoading && <p>Checking your bookings...</p>}
 
-      {error && (
-        <p style={{ color: "#b91c1c" }}>
-          {error}
-        </p>
-      )}
+      {error && <p style={{ color: "#b91c1c" }}>{error}</p>}
 
-      {/* Driver list */}
       {travelDate && !loading && !error && (
         <>
-          <h3>
-            Available Drivers: {availableDrivers.length}
-          </h3>
+          <h3>Available Drivers: {availableDrivers.length}</h3>
 
           {matchingBookingId && (
             <div
@@ -500,19 +562,15 @@ export default function DriversPage() {
                 marginBottom: "20px"
               }}
             >
-              <strong>
-                Same-District Driver Matching
-              </strong>
+              <strong>Nearest-First Pickup Matching</strong>
 
               <p style={{ marginBottom: "5px" }}>
-                {sameDistrictCount} available driver(s)
-                found in your pickup district.
+                Drivers are ordered from closest to farthest based on your
+                pickup location ({sameDistrictCount} in your pickup district).
               </p>
 
               <p style={{ marginBottom: 0 }}>
-                Same-district drivers appear first.
-                Drivers from other districts may have
-                additional pickup charges.
+                Closer drivers mean lower driver pickup charges (Rs. 70/km).
               </p>
             </div>
           )}
@@ -526,25 +584,37 @@ export default function DriversPage() {
             <input
               type="checkbox"
               checked={showUnavailable}
-              onChange={(e) =>
-                setShowUnavailable(e.target.checked)
-              }
+              onChange={(e) => setShowUnavailable(e.target.checked)}
             />{" "}
             Show unavailable drivers too
           </label>
 
           {displayedDrivers.length === 0 ? (
-            <p>
-              No drivers found for the selected date.
-            </p>
+            <p>No drivers found for the selected date.</p>
           ) : (
             <div className="tour-grid">
               {displayedDrivers.map((driver) => (
-                <div
-                  key={driver.id}
-                  className="tour-card"
-                >
+                <div key={driver.id} className="tour-card">
                   <h3>{driver.name}</h3>
+
+                  {matchingBookingId &&
+                    driver.computedDistanceKm != null &&
+                    driver.availableForDate && (
+                      <p
+                        style={{
+                          display: "inline-block",
+                          backgroundColor: "#dcfce7",
+                          color: "#166534",
+                          padding: "6px 10px",
+                          borderRadius: "6px",
+                          fontSize: "13px",
+                          fontWeight: "bold",
+                          marginRight: "8px"
+                        }}
+                      >
+                        ~{driver.computedDistanceKm} km from pickup
+                      </p>
+                    )}
 
                   {matchingBookingId &&
                     driver.sameDistrict &&
@@ -552,8 +622,8 @@ export default function DriversPage() {
                       <p
                         style={{
                           display: "inline-block",
-                          backgroundColor: "#dcfce7",
-                          color: "#166534",
+                          backgroundColor: "#e0f2fe",
+                          color: "#1e40af",
                           padding: "6px 10px",
                           borderRadius: "6px",
                           fontSize: "13px",
@@ -565,13 +635,11 @@ export default function DriversPage() {
                     )}
 
                   <p>
-                    <strong>Vehicle:</strong>{" "}
-                    {driver.vehicle}
+                    <strong>Vehicle:</strong> {driver.vehicle}
                   </p>
 
                   <p>
-                    <strong>Location:</strong>{" "}
-                    {driver.location}
+                    <strong>Location:</strong> {driver.location}
                   </p>
 
                   <p>
@@ -583,21 +651,14 @@ export default function DriversPage() {
                     <strong>Status:</strong>{" "}
                     <strong
                       style={{
-                        color: driver.availableForDate
-                          ? "green"
-                          : "red"
+                        color: driver.availableForDate ? "green" : "red"
                       }}
                     >
-                      {driver.availableForDate
-                        ? "Available"
-                        : "Unavailable"}
+                      {driver.availableForDate ? "Available" : "Unavailable"}
                     </strong>
                   </p>
 
-                  <RatingDisplay
-                    type="driver"
-                    personId={driver.id}
-                  />
+                  <RatingDisplay type="driver" personId={driver.id} />
 
                   <button
                     type="button"
@@ -608,9 +669,7 @@ export default function DriversPage() {
                       requestSuccess ||
                       bookingsLoading
                     }
-                    onClick={() =>
-                      requestDriver(driver.id)
-                    }
+                    onClick={() => requestDriver(driver.id)}
                     style={{
                       marginTop: "12px",
                       opacity:

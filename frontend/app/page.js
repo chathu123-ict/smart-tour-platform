@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -22,12 +21,9 @@ export default function Home() {
     async function loadPage() {
       // Load tour packages
       try {
-        const toursResponse = await fetch(
-          `${API}/api/tours`,
-          {
-            cache: "no-store"
-          }
-        );
+        const toursResponse = await fetch(`${API}/api/tours`, {
+          cache: "no-store"
+        });
 
         if (!toursResponse.ok) {
           throw new Error("Failed to load tours");
@@ -50,17 +46,13 @@ export default function Home() {
 
       // Check logged-in user and role
       try {
-        const sessionResponse = await fetch(
-          `${API}/api/me`,
-          {
-            credentials: "include",
-            cache: "no-store"
-          }
-        );
+        const sessionResponse = await fetch(`${API}/api/me`, {
+          credentials: "include",
+          cache: "no-store"
+        });
 
         if (sessionResponse.ok) {
-          const sessionData =
-            await sessionResponse.json();
+          const sessionData = await sessionResponse.json();
 
           if (active) {
             setUser(sessionData.user || null);
@@ -151,10 +143,7 @@ export default function Home() {
         {!checkingLogin && user && (
           <>
             <span>
-              Welcome,{" "}
-              <strong>{user.name}</strong>
-              {" "}
-              ({user.role})
+              Welcome, <strong>{user.name}</strong> ({user.role})
             </span>
 
             <LogoutButton />
@@ -167,126 +156,109 @@ export default function Home() {
         <h2>Smart Tour</h2>
 
         <nav>
-          {/* Everyone */}
-          <Link href="/">
-            Home
-          </Link>
+          <Link href="/">Home</Link>
+          <a href="#tours">Tours</a>
 
-          <a href="#tours">
-            Tours
-          </a>
+          {!checkingLogin && (isCustomer || isGuest) && (
+            <>
+              <Link href="/custom-tour">Custom Map Tour</Link>
+              <Link href="/drivers">Find Drivers</Link>
+              <Link href="/translators">Find Translators</Link>
+            </>
+          )}
 
-          {/* Customer and Guest */}
-          {!checkingLogin &&
-            (isCustomer || isGuest) && (
-              <>
-                <Link href="/drivers">
-                  Find Drivers
-                </Link>
-
-                <Link href="/translators">
-                  Find Translators
-                </Link>
-              </>
-            )}
-
-          {/* Customer Booking Dashboard */}
           {!checkingLogin && isCustomer && (
-            <Link href="/bookings">
-              Booking Dashboard
-            </Link>
+            <Link href="/bookings">Booking Dashboard</Link>
           )}
 
-          {/* Guest - Login before bookings */}
           {!checkingLogin && isGuest && (
-            <Link href="/login?next=%2Fbookings">
-              Booking Dashboard
-            </Link>
+            <Link href="/login?next=%2Fbookings">Booking Dashboard</Link>
           )}
 
-          {/* Driver Dashboard */}
           {!checkingLogin && isDriver && (
-            <Link href="/driver-dashboard">
-              Driver Dashboard
-            </Link>
+            <Link href="/driver-dashboard">Driver Dashboard</Link>
           )}
 
-          {/* Translator Dashboard */}
           {!checkingLogin && isTranslator && (
-            <Link href="/translator-dashboard">
-              Translator Dashboard
-            </Link>
+            <Link href="/translator-dashboard">Translator Dashboard</Link>
           )}
         </nav>
       </header>
 
       {/* Home Content */}
-      <h1>
-        Welcome to Smart Tour Sri Lanka
-      </h1>
+      <h1>Welcome to Smart Tour Sri Lanka</h1>
 
-      <p>
-        Explore beautiful destinations in Sri Lanka!
-      </p>
+      <p>Explore beautiful destinations in Sri Lanka!</p>
 
-      <h2 id="tours">
-        Our Tour Packages
-      </h2>
-
-      {loadingTours && (
-        <p>Loading tours...</p>
-      )}
-
-      {error && (
-        <p style={{ color: "red" }}>
-          Error: {error}
-        </p>
-      )}
-
-      {!loadingTours &&
-        !error &&
-        tours.length === 0 && (
-          <p>
-            No tour packages available.
+      {/* Custom Map Tour Banner */}
+      <div
+        style={{
+          backgroundColor: "#f0fdf4",
+          border: "1px solid #bbf7d0",
+          borderRadius: "12px",
+          padding: "22px",
+          marginTop: "20px",
+          marginBottom: "30px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "15px"
+        }}
+      >
+        <div>
+          <h3 style={{ margin: "0 0 6px 0", color: "#166534" }}>
+            Want to Plan Your Own Route?
+          </h3>
+          <p style={{ margin: 0, color: "#374151" }}>
+            Pick your own pickup, destination, and drop-off points directly on
+            the Sri Lanka map (Max 12-hour customer drive time).
           </p>
-        )}
+        </div>
+
+        <Link
+          href="/custom-tour"
+          className="details-btn"
+          style={{ marginTop: 0, fontWeight: "bold" }}
+        >
+          Customize Trip on Map →
+        </Link>
+      </div>
+
+      <h2 id="tours">Our Tour Packages</h2>
+
+      {loadingTours && <p>Loading tours...</p>}
+
+      {error && <p style={{ color: "red" }}>Error: {error}</p>}
+
+      {!loadingTours && !error && tours.length === 0 && (
+        <p>No tour packages available.</p>
+      )}
 
       {/* Tour Cards */}
       <div className="tour-grid">
         {tours.map((tour) => (
-          <div
-            key={tour.id}
-            className="tour-card"
-          >
+          <div key={tour.id} className="tour-card">
             <Image
-              src={`/images/${String(
-                tour.location || ""
-              ).toLowerCase()}.jpg`}
+              src={`/images/${String(tour.location || "").toLowerCase()}.jpg`}
               alt={tour.name}
               width={600}
               height={400}
+              loading="eager"
               className="tour-image"
             />
 
-            <h3>
-              {tour.name}
-            </h3>
+            <h3>{tour.name}</h3>
 
-            <p>
-              Location: {tour.location}
+            <p>Location: {tour.location}</p>
+
+            <p style={{ fontSize: "13px", color: "#4b5563", lineHeight: "1.45" }}>
+              * Note: The price is calculated based on the
+              road distance, trip type, and the driver&apos;s and optional
+              translator&apos;s charges.
             </p>
 
-            <p>
-              Price: Rs.{" "}
-              {Number(
-                tour.price
-              ).toLocaleString()}
-            </p>
-
-            <Link
-              href={`/tours/${tour.id}`}
-              className="details-btn"
-            >
+            <Link href={`/tours/${tour.id}`} className="details-btn">
               View Details
             </Link>
           </div>

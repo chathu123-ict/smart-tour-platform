@@ -13,6 +13,166 @@ const PORT = 5000;
 const DRIVER_REQUEST_TIMEOUT_MINUTES = 10;
 
 
+
+try {
+  require("dotenv").config();
+} catch {
+  // Ignore if dotenv is already loaded
+}
+
+const {
+  calculateRouteMetrics,
+  MAX_CUSTOMER_TRIP_HOURS
+} = require("./routing");
+const {
+  RATES,
+  calculateTourPrice
+} = require("./pricing");
+
+function sqlQueryAsync(query, params = []) {
+  return new Promise((resolve, reject) => {
+    sql.query(connectionString, query, params, (error, rows) => {
+      if (error) reject(error);
+      else resolve(rows || []);
+    });
+  });
+}
+
+function parseBookingLocations(tourLocation, pickupLocation, dropoffLocation) {
+  const rawDropoff = String(dropoffLocation || "").trim();
+  if (
+    String(tourLocation || "").trim().toLowerCase() === "custom" &&
+    rawDropoff.startsWith("Destination: ")
+  ) {
+    const parts = rawDropoff.split("| Drop-off:");
+    const dest = parts[0].replace("Destination:", "").trim();
+    const drop = (parts[1] || pickupLocation).trim();
+    return {
+      actualTourLocation: dest || pickupLocation,
+      actualDropoffLocation: drop
+    };
+  }
+
+  return {
+    actualTourLocation: tourLocation,
+    actualDropoffLocation: rawDropoff || pickupLocation
+  };
+}
+
+async function recalculateBookingPricing(bookingId) {
+  const bookingRows = await sqlQueryAsync(
+    `
+      SELECT
+        b.id,
+        b.tourId,
+        b.pickupLocation,
+        b.dropoffLocation,
+        b.tripType,
+        t.location AS tourLocation
+      FROM Bookings b
+      INNER JOIN Tours t ON b.tourId = t.id
+      WHERE b.id = ?
+    `,
+    [bookingId]
+  );
+
+  if (!bookingRows.length) return null;
+
+  const booking = bookingRows[0];
+  const { actualTourLocation, actualDropoffLocation } = parseBookingLocations(
+    booking.tourLocation,
+    booking.pickupLocation,
+    booking.dropoffLocation
+  );
+
+  const driverRows = await sqlQueryAsync(
+    `
+      SELECT TOP (1)
+        d.id AS driverId,
+        d.location AS driverLocation
+      FROM DriverRequests dr
+      INNER JOIN Drivers d ON dr.driverId = d.id
+      WHERE dr.bookingId = ?
+        AND dr.status IN ('Accepted', 'Pending')
+      ORDER BY
+        CASE WHEN dr.status = 'Accepted' THEN 0 ELSE 1 END,
+        dr.id DESC
+    `,
+    [bookingId]
+  );
+
+  const driverLocation = driverRows[0]?.driverLocation || null;
+
+  const translatorRows = await sqlQueryAsync(
+    `
+      SELECT TOP (1)
+        tr.translatorId,
+        t.feePerDay
+      FROM TranslatorRequests tr
+      INNER JOIN Translators t ON tr.translatorId = t.id
+      WHERE tr.bookingId = ?
+        AND tr.status = 'Accepted'
+      ORDER BY tr.id DESC
+    `,
+    [bookingId]
+  );
+
+  const translatorFee = Number(translatorRows[0]?.feePerDay || 0);
+  const tripType =
+    String(booking.tripType || "round-trip").trim().toLowerCase() === "one-way"
+      ? "one-way"
+      : "round-trip";
+
+  const metrics = await calculateRouteMetrics({
+    driverLocation,
+    pickupLocation: booking.pickupLocation,
+    tourLocation: actualTourLocation,
+    dropoffLocation: actualDropoffLocation,
+    tripType
+  });
+
+  const pricing = calculateTourPrice({
+    tripType,
+    basePrice: 0,
+    driverPickupKm: metrics.driverPickupKm,
+    outboundKm: metrics.outboundKm,
+    returnKm: metrics.returnKm,
+    extraPickupKm: metrics.extraPickupKm,
+    driverReturnKm: metrics.driverReturnKm,
+    translatorFee,
+    customerDurationHours: metrics.customerDurationHours
+  });
+
+  await sqlQueryAsync(
+    `
+      UPDATE Bookings
+      SET
+        basePrice = 0,
+        travelCharge = ?,
+        totalPrice = ?,
+        driverPickupKm = ?,
+        outboundKm = ?,
+        returnKm = ?,
+        extraPickupKm = ?,
+        driverReturnKm = ?
+      WHERE id = ?
+    `,
+    [
+      pricing.travelCharge,
+      pricing.totalPrice,
+      metrics.driverPickupKm,
+      metrics.outboundKm,
+      metrics.returnKm,
+      metrics.extraPickupKm,
+      metrics.driverReturnKm,
+      bookingId
+    ]
+  );
+
+  return { metrics, pricing };
+}
+
+
 function expirePendingDriverRequests() {
   const query = `
     UPDATE DriverRequests
@@ -165,7 +325,7 @@ function assignFallbackDriverRequest() {
       @requestId AS requestId;
   `;
 
-  sql.query(connectionString, query, (error, rows) => {
+  sql.query(connectionString, query, async (error, rows) => {
     if (error) {
       console.error("Automatic Fallback Error:", error);
       return;
@@ -173,10 +333,15 @@ function assignFallbackDriverRequest() {
 
     const result = rows?.[0];
 
-    if (result?.requestId) {
+    if (result?.requestId && result?.bookingId) {
       console.log(
         `Automatic fallback request created: Booking ${result.bookingId}, Driver ${result.driverId}`
       );
+      try {
+        await recalculateBookingPricing(result.bookingId);
+      } catch (calcErr) {
+        console.error("Fallback Price Recalculation Error:", calcErr.message);
+      }
     }
   });
 }
@@ -259,10 +424,12 @@ app.get("/", (req, res) => {
 // 4. GET ALL TOURS
 
 
+// 4. GET ALL TOURS
+
 app.get("/api/tours", (req, res) => {
   sql.query(
     connectionString,
-    "SELECT * FROM Tours",
+    "SELECT * FROM Tours WHERE LOWER(location) <> 'custom' ORDER BY id ASC",
     (error, rows) => {
       if (error) {
         console.error("Tours Error:", error);
@@ -275,6 +442,96 @@ app.get("/api/tours", (req, res) => {
       res.json(rows);
     }
   );
+});
+
+
+// 4.1 PREVIEW LIVE ROUTE & PRICE QUOTE
+app.post("/api/calculate-quote", async (req, res) => {
+  try {
+    const {
+      tourId,
+      pickupLocation,
+      customDestination,
+      dropoffLocation,
+      tripType = "round-trip"
+    } = req.body || {};
+
+    if (!pickupLocation || !String(pickupLocation).trim()) {
+      return res.status(400).json({
+        message: "Pickup location is required"
+      });
+    }
+
+    if (!["one-way", "round-trip"].includes(tripType)) {
+      return res.status(400).json({
+        message: "Trip type must be one-way or round-trip"
+      });
+    }
+
+    let tourLocation = String(customDestination || "").trim();
+    let tourName = "Custom Map Tour";
+
+    if (tourId && String(tourId).toLowerCase() !== "custom") {
+      const id = Number(tourId);
+      if (!Number.isSafeInteger(id) || id < 1) {
+        return res.status(400).json({ message: "Invalid tour ID" });
+      }
+      const tours = await sqlQueryAsync(
+        "SELECT id, name, location FROM Tours WHERE id = ?",
+        [id]
+      );
+      if (!tours.length) {
+        return res.status(404).json({ message: "Tour not found" });
+      }
+      tourLocation = tours[0].location;
+      tourName = tours[0].name;
+    } else if (!tourLocation) {
+      return res.status(400).json({
+        message: "Please select a destination on the map"
+      });
+    }
+
+    const metrics = await calculateRouteMetrics({
+      driverLocation: null,
+      pickupLocation: String(pickupLocation).trim(),
+      tourLocation,
+      dropoffLocation: String(dropoffLocation || "").trim(),
+      tripType
+    });
+
+    if (metrics.exceedsMaxHours) {
+      return res.status(400).json({
+        message: `Customer travel time (${metrics.customerDurationHours} hrs) exceeds the maximum ${MAX_CUSTOMER_TRIP_HOURS}-hour limit for a one-day tour.`,
+        metrics
+      });
+    }
+
+    const pricing = calculateTourPrice({
+      tripType,
+      basePrice: 0,
+      driverPickupKm: 0,
+      outboundKm: metrics.outboundKm,
+      returnKm: metrics.returnKm,
+      extraPickupKm: 0,
+      driverReturnKm: 0,
+      translatorFee: 0,
+      customerDurationHours: metrics.customerDurationHours
+    });
+
+    return res.json({
+      tourName,
+      tourLocation,
+      rates: RATES,
+      metrics,
+      pricing,
+      note: "No base fee. 10% of the total trip price is paid online as advance; driver pickup (Rs. 70/km) and return (Rs. 40/km) update once a driver is selected."
+    });
+  } catch (error) {
+    console.error("Calculate Quote Error:", error.message);
+    return res.status(400).json({
+      message: error.message || "Failed to calculate route quote"
+    });
+  }
 });
 
 
@@ -796,141 +1053,158 @@ app.post("/api/logout", (req, res) => {
 });
 
 
-// 9. CREATE BOOKING
 
+// 9. CREATE BOOKING
 app.post(
   "/api/bookings",
   requireRole("customer"),
-  (req, res) => {
-    const {
-      tourId,
-      travelDate,
-      people,
-      pickupLocation,
-      dropoffLocation,
-      tripType,
-      pickupDistrict
-    } = req.body || {};
+  async (req, res) => {
+    try {
+      const {
+        tourId,
+        travelDate,
+        people,
+        pickupLocation,
+        dropoffLocation,
+        tripType,
+        pickupDistrict,
+        customDestination
+      } = req.body || {};
 
-    const user = req.session.user;
-    const tourIdNumber = Number(tourId);
-    const peopleCount = Number(people);
+      const user = req.session.user;
+      const peopleCount = Number(people);
+      const isCustomTour = String(tourId || "").toLowerCase() === "custom";
+      const tourIdNumber = isCustomTour ? null : Number(tourId);
 
-    // Validate booking details
-    const validDate =
-      typeof travelDate === "string" &&
-      /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
-      Number.isFinite(Date.parse(travelDate)) &&
-      new Date(travelDate).toISOString().slice(0, 10) === travelDate;
+      const validDate =
+        typeof travelDate === "string" &&
+        /^\d{4}-\d{2}-\d{2}$/.test(travelDate) &&
+        Number.isFinite(Date.parse(travelDate)) &&
+        new Date(travelDate).toISOString().slice(0, 10) === travelDate;
 
-    if (
-      !Number.isSafeInteger(tourIdNumber) ||
-      tourIdNumber < 1 ||
-      !Number.isSafeInteger(peopleCount) ||
-      peopleCount < 1 ||
-      !validDate
-    ) {
-      return res.status(400).json({
-        message: "Invalid booking details"
-      });
-    }
+      if (
+        (!isCustomTour && (!Number.isSafeInteger(tourIdNumber) || tourIdNumber < 1)) ||
+        !Number.isSafeInteger(peopleCount) ||
+        peopleCount < 1 ||
+        !validDate
+      ) {
+        return res.status(400).json({
+          message: "Invalid booking details"
+        });
+      }
 
-    // Validate pickup and drop-off locations
-    const validLocation = (value) =>
-      typeof value === "string" &&
-      value.trim().length > 0 &&
-      value.trim().length <= 255;
+      const validLocation = (value) =>
+        typeof value === "string" &&
+        value.trim().length > 0 &&
+        value.trim().length <= 255;
 
-    if (
-      !validLocation(pickupLocation) ||
-      !validLocation(dropoffLocation)
-    ) {
-      return res.status(400).json({
-        message: "Please enter valid pickup and drop-off locations"
-      });
-    }
+      if (
+        !validLocation(pickupLocation) ||
+        !validLocation(dropoffLocation)
+      ) {
+        return res.status(400).json({
+          message: "Please enter valid pickup and drop-off locations"
+        });
+      }
 
-    const pickup = pickupLocation.trim();
-    const dropoff = dropoffLocation.trim();
+      const pickup = pickupLocation.trim();
+      let dropoff = dropoffLocation.trim();
 
-    // Validate trip type
-    if (
-      !["one-way", "round-trip"].includes(tripType)
-    ) {
-      return res.status(400).json({
-        message: "Please select a valid trip type"
-      });
-    }
+      if (!["one-way", "round-trip"].includes(tripType)) {
+        return res.status(400).json({
+          message: "Please select a valid trip type"
+        });
+      }
 
-    // Sri Lanka's 25 districts
-    const validDistricts = [
-      "Ampara",
-      "Anuradhapura",
-      "Badulla",
-      "Batticaloa",
-      "Colombo",
-      "Galle",
-      "Gampaha",
-      "Hambantota",
-      "Jaffna",
-      "Kalutara",
-      "Kandy",
-      "Kegalle",
-      "Kilinochchi",
-      "Kurunegala",
-      "Mannar",
-      "Matale",
-      "Matara",
-      "Monaragala",
-      "Mullaitivu",
-      "Nuwara Eliya",
-      "Polonnaruwa",
-      "Puttalam",
-      "Ratnapura",
-      "Trincomalee",
-      "Vavuniya"
-    ];
+      const validDistricts = [
+        "Ampara", "Anuradhapura", "Badulla", "Batticaloa", "Colombo",
+        "Galle", "Gampaha", "Hambantota", "Jaffna", "Kalutara",
+        "Kandy", "Kegalle", "Kilinochchi", "Kurunegala", "Mannar",
+        "Matale", "Matara", "Monaragala", "Mullaitivu", "Nuwara Eliya",
+        "Polonnaruwa", "Puttalam", "Ratnapura", "Trincomalee", "Vavuniya"
+      ];
 
-    // Validate pickup district
-    if (
-      typeof pickupDistrict !== "string" ||
-      !validDistricts.includes(pickupDistrict)
-    ) {
-      return res.status(400).json({
-        message: "Please select a valid pickup district"
-      });
-    }
+      if (
+        typeof pickupDistrict !== "string" ||
+        !validDistricts.includes(pickupDistrict)
+      ) {
+        return res.status(400).json({
+          message: "Please select a valid pickup district"
+        });
+      }
 
-    // Check selected tour exists
-    const tourQuery = `
-      SELECT id, name
-      FROM Tours
-      WHERE id = ?
-    `;
+      let tour;
+      let targetTourLocation;
 
-    sql.query(
-      connectionString,
-      tourQuery,
-      [tourIdNumber],
-      (tourError, tourRows) => {
-        if (tourError) {
-          console.error("Tour Error:", tourError);
-
-          return res.status(500).json({
-            message: "Database error"
+      if (isCustomTour) {
+        const cleanDest = String(customDestination || "").trim();
+        if (!cleanDest) {
+          return res.status(400).json({
+            message: "Please select your destination on the map"
           });
         }
 
-        if (!tourRows?.length) {
+        let customRows = await sqlQueryAsync(
+          "SELECT TOP (1) id, name, location FROM Tours WHERE LOWER(location) = 'custom'"
+        );
+
+        if (!customRows.length) {
+          customRows = await sqlQueryAsync(
+            `
+              INSERT INTO Tours (name, location, price)
+              OUTPUT INSERTED.id, INSERTED.name, INSERTED.location
+              VALUES ('Custom Map Tour', 'Custom', 0.00)
+            `
+          );
+        }
+
+        tour = customRows[0];
+        targetTourLocation = cleanDest;
+        dropoff = `Destination: ${cleanDest} | Drop-off: ${dropoff}`.slice(0, 255);
+      } else {
+        const tourRows = await sqlQueryAsync(
+          "SELECT id, name, location FROM Tours WHERE id = ?",
+          [tourIdNumber]
+        );
+
+        if (!tourRows.length) {
           return res.status(404).json({
             message: "Tour not found"
           });
         }
 
-        const tour = tourRows[0];
+        tour = tourRows[0];
+        targetTourLocation = tour.location;
+      }
 
-        // Save booking with district information
-        const insertQuery = `
+      const initialMetrics = await calculateRouteMetrics({
+        driverLocation: null,
+        pickupLocation: pickup,
+        tourLocation: targetTourLocation,
+        dropoffLocation: dropoffLocation.trim(),
+        tripType
+      });
+
+      if (initialMetrics.exceedsMaxHours) {
+        return res.status(400).json({
+          message: `This trip requires ${initialMetrics.customerDurationHours} hours of customer driving time, which exceeds the 12-hour limit for a one-day tour.`
+        });
+      }
+
+      const initialPricing = calculateTourPrice({
+        tripType,
+        basePrice: 0,
+        driverPickupKm: 0,
+        outboundKm: initialMetrics.outboundKm,
+        returnKm: initialMetrics.returnKm,
+        extraPickupKm: 0,
+        driverReturnKm: 0,
+        translatorFee: 0,
+        customerDurationHours: initialMetrics.customerDurationHours
+      });
+
+      const inserted = await sqlQueryAsync(
+        `
           INSERT INTO Bookings
           (
             tourId,
@@ -942,65 +1216,73 @@ app.post(
             pickupLocation,
             dropoffLocation,
             tripType,
-            pickupDistrict
+            pickupDistrict,
+            basePrice,
+            travelCharge,
+            totalPrice,
+            driverPickupKm,
+            outboundKm,
+            returnKm,
+            extraPickupKm,
+            driverReturnKm
           )
           OUTPUT INSERTED.id
-          VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?)
-        `;
+          VALUES (?, ?, ?, ?, ?, 'Pending', ?, ?, ?, ?, 0, ?, ?, 0, ?, ?, 0, 0)
+        `,
+        [
+          tour.id,
+          user.name,
+          user.email,
+          travelDate,
+          peopleCount,
+          pickup,
+          dropoff,
+          tripType,
+          pickupDistrict,
+          initialPricing.travelCharge,
+          initialPricing.totalPrice,
+          initialMetrics.outboundKm,
+          initialMetrics.returnKm
+        ]
+      );
 
-        sql.query(
-          connectionString,
-          insertQuery,
-          [
-            tour.id,
-            user.name,
-            user.email,
-            travelDate,
-            peopleCount,
-            pickup,
-            dropoff,
-            tripType,
-            pickupDistrict
-          ],
-          (error, rows) => {
-            if (error) {
-              console.error("Booking Error:", error);
-
-              return res.status(500).json({
-                message: "Failed to save booking"
-              });
-            }
-
-            return res.status(201).json({
-              message: "Booking saved successfully!",
-              booking: {
-                id: rows[0].id,
-                tourId: tour.id,
-                tourName: tour.name,
-                name: user.name,
-                email: user.email,
-                travelDate,
-                people: peopleCount,
-                status: "Pending",
-                pickupLocation: pickup,
-                dropoffLocation: dropoff,
-                tripType,
-                pickupDistrict,
-                totalPrice: null
-              }
-            });
-          }
-        );
-      }
-    );
+      return res.status(201).json({
+        message: "Booking saved successfully!",
+        booking: {
+          id: inserted[0].id,
+          tourId: tour.id,
+          tourName: isCustomTour
+            ? `Custom Tour (${targetTourLocation})`
+            : tour.name,
+          name: user.name,
+          email: user.email,
+          travelDate,
+          people: peopleCount,
+          status: "Pending",
+          pickupLocation: pickup,
+          dropoffLocation: dropoff,
+          tripType,
+          pickupDistrict,
+          basePrice: 0,
+          travelCharge: initialPricing.travelCharge,
+          totalPrice: initialPricing.totalPrice,
+          advanceAmount: initialPricing.advanceAmount,
+          balanceAmount: initialPricing.balanceAmount,
+          customerDurationHours: initialMetrics.customerDurationHours
+        }
+      });
+    } catch (error) {
+      console.error("Booking Error:", error);
+      return res.status(500).json({
+        message: error.message || "Failed to save booking"
+      });
+    }
   }
 );
 
 
 
 // 10. CUSTOMER BOOKINGS
-
-
 app.get(
   "/api/bookings",
   requireRole("customer"),
@@ -1010,11 +1292,32 @@ app.get(
         b.id,
         b.tourId,
         t.name AS tourName,
+        t.location AS tourLocation,
         b.name,
         b.email,
         CONVERT(VARCHAR(10), b.travelDate, 23) AS travelDate,
         b.people,
-        b.status
+        b.status,
+        b.pickupLocation,
+        b.dropoffLocation,
+        b.tripType,
+        b.pickupDistrict,
+        CAST(0 AS DECIMAL(10,2)) AS basePrice,
+        b.travelCharge,
+        b.totalPrice,
+        b.driverPickupKm,
+        b.outboundKm,
+        b.returnKm,
+        b.extraPickupKm,
+        b.driverReturnKm,
+        ISNULL((
+          SELECT TOP (1) tr.feePerDay
+          FROM TranslatorRequests reqTr
+          INNER JOIN Translators tr ON reqTr.translatorId = tr.id
+          WHERE reqTr.bookingId = b.id
+            AND reqTr.status = 'Accepted'
+          ORDER BY reqTr.id DESC
+        ), 0) AS translatorFee
       FROM Bookings b
       INNER JOIN Tours t
         ON b.tourId = t.id
@@ -1035,23 +1338,207 @@ app.get(
           });
         }
 
-        res.json(rows);
+        const enriched = (rows || []).map((row) => {
+          const total = Number(row.totalPrice || 0);
+          const advanceAmount = Math.round(total * 0.1 * 100) / 100;
+          const balanceAmount = Math.round((total - advanceAmount) * 100) / 100;
+          const translatorFee = Number(row.translatorFee || 0);
+          const translatorAdvance10 = Math.round(translatorFee * 0.1 * 100) / 100;
+          const translatorBalance90 =
+            Math.round((translatorFee - translatorAdvance10) * 100) / 100;
+
+          return {
+            ...row,
+            basePrice: 0,
+            advanceAmount,
+            balanceAmount,
+            translatorAdvance10,
+            translatorBalance90
+          };
+        });
+
+        res.json(enriched);
       }
     );
   }
 );
 
 
-// 11.1 GET DRIVERS
+// 10.1 CONFIRM BOOKING WITH 10% ADVANCE PAYMENT
+app.post(
+  "/api/bookings/:id/confirm-advance",
+  requireRole("customer"),
+  async (req, res) => {
+    try {
+      const bookingId = Number(req.params.id);
+      if (!Number.isSafeInteger(bookingId) || bookingId < 1) {
+        return res.status(400).json({ message: "Invalid booking ID" });
+      }
 
+      const email = req.session.user.email.trim().toLowerCase();
+
+      const bookings = await sqlQueryAsync(
+        `
+          SELECT id, status, totalPrice
+          FROM Bookings
+          WHERE id = ? AND LOWER(email) = ?
+        `,
+        [bookingId, email]
+      );
+
+      if (!bookings.length) {
+        return res.status(404).json({ message: "Booking not found" });
+      }
+
+      const booking = bookings[0];
+
+      if (booking.status === "Confirmed") {
+        return res.status(409).json({
+          message: "This booking is already confirmed."
+        });
+      }
+
+      if (booking.status !== "Pending") {
+        return res.status(409).json({
+          message: "Only pending bookings can be confirmed."
+        });
+      }
+
+      const acceptedDrivers = await sqlQueryAsync(
+        `
+          SELECT TOP (1) id, driverId
+          FROM DriverRequests
+          WHERE bookingId = ? AND status = 'Accepted'
+        `,
+        [bookingId]
+      );
+
+      if (!acceptedDrivers.length) {
+        return res.status(409).json({
+          message:
+            "Please wait until a driver accepts your request before paying the 10% advance."
+        });
+      }
+
+      const updated = await recalculateBookingPricing(bookingId);
+      const totalPrice = Number(
+        updated?.pricing?.totalPrice || booking.totalPrice || 0
+      );
+
+      if (totalPrice <= 0) {
+        return res.status(400).json({
+          message: "Unable to confirm booking without a valid price calculation."
+        });
+      }
+
+      const advanceAmount = Math.round(totalPrice * 0.1 * 100) / 100;
+      const balanceAmount = Math.round((totalPrice - advanceAmount) * 100) / 100;
+
+      await sqlQueryAsync(
+        `
+          UPDATE Bookings
+          SET status = 'Confirmed'
+          WHERE id = ? AND status = 'Pending'
+        `,
+        [bookingId]
+      );
+
+      const receiptId = `ADV-${bookingId}-${Date.now().toString().slice(-6)}`;
+
+      return res.json({
+        message: `10% Advance Payment (Rs. ${advanceAmount.toLocaleString("en-LK")}) received! Booking #${bookingId} is now Confirmed.`,
+        receipt: {
+          receiptId,
+          bookingId,
+          status: "Confirmed",
+          totalPrice,
+          advancePaid: advanceAmount,
+          remainingBalance: balanceAmount
+        }
+      });
+    } catch (error) {
+      console.error("Confirm Advance Error:", error);
+      return res.status(500).json({
+        message: error.message || "Failed to process 10% advance confirmation"
+      });
+    }
+  }
+);
 
 
  // 11.1 GET DRIVERS - DISTRICT MATCHING
 
+function extractLatLngCoords(val) {
+  if (!val) return null;
+  const m = String(val).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
+  if (!m) return null;
+  const lat = Number(m[1]);
+  const lng = Number(m[2]);
+  return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+}
+
+function getTownCoords(placeName) {
+  if (!placeName) return null;
+  const key = String(placeName).trim().toLowerCase();
+  const towns = {
+    colombo: { lat: 6.9271, lng: 79.8612 },
+    kandy: { lat: 7.2906, lng: 80.6337 },
+    peradeniya: { lat: 7.2699, lng: 80.5938 },
+    galle: { lat: 6.0535, lng: 80.221 },
+    ella: { lat: 6.8667, lng: 81.0466 },
+    sigiriya: { lat: 7.957, lng: 80.7603 },
+    dambulla: { lat: 7.8731, lng: 80.6511 },
+    "nuwara eliya": { lat: 6.9497, lng: 80.7891 },
+    jaffna: { lat: 9.6615, lng: 80.0255 },
+    kurunegala: { lat: 7.4863, lng: 80.3647 },
+    matara: { lat: 5.9549, lng: 80.555 },
+    anuradhapura: { lat: 8.3114, lng: 80.4037 },
+    negombo: { lat: 7.2008, lng: 79.8737 },
+    kegalle: { lat: 7.2513, lng: 80.3464 },
+    ratnapura: { lat: 6.6828, lng: 80.3992 },
+    badulla: { lat: 6.9934, lng: 81.055 },
+    trincomalee: { lat: 8.5874, lng: 81.2152 },
+    batticaloa: { lat: 7.731, lng: 81.6747 },
+    hambantota: { lat: 6.1241, lng: 81.1185 },
+    kalutara: { lat: 6.5854, lng: 79.9607 },
+    gampaha: { lat: 7.0873, lng: 79.9924 },
+    matale: { lat: 7.4675, lng: 80.6234 },
+    polonnaruwa: { lat: 7.9403, lng: 81.0188 },
+    puttalam: { lat: 8.0362, lng: 79.8283 },
+    monaragala: { lat: 6.8728, lng: 81.3507 },
+    ampara: { lat: 7.2975, lng: 81.6747 },
+    vavuniya: { lat: 8.7542, lng: 80.4982 },
+    mannar: { lat: 8.981, lng: 79.9044 },
+    kilinochchi: { lat: 9.3803, lng: 80.377 },
+    mullaitivu: { lat: 9.2671, lng: 80.8142 }
+  };
+
+  if (towns[key]) return towns[key];
+  for (const [name, coords] of Object.entries(towns)) {
+    if (key.includes(name)) return coords;
+  }
+  return null;
+}
+
+function calcStraightLineKm(a, b) {
+  if (!a || !b) return null;
+  const toRad = (deg) => (deg * Math.PI) / 180;
+  const R = 6371;
+  const dLat = toRad(b.lat - a.lat);
+  const dLng = toRad(b.lng - a.lng);
+  const sinLat = Math.sin(dLat / 2);
+  const sinLng = Math.sin(dLng / 2);
+  const h =
+    sinLat * sinLat +
+    Math.cos(toRad(a.lat)) * Math.cos(toRad(b.lat)) * sinLng * sinLng;
+  const km = 2 * R * Math.asin(Math.min(1, Math.sqrt(h)));
+  return Math.round(km * 10) / 10;
+}
+
 app.get("/api/drivers", (req, res) => {
   const { bookingId, travelDate } = req.query;
 
-  function loadDrivers(selectedDistrict, selectedDate) {
+  function loadDrivers(selectedDistrict, selectedPickupLocation, selectedDate) {
     const query = `
       WITH DriverAvailability AS (
         SELECT
@@ -1117,19 +1604,62 @@ app.get("/api/drivers", (req, res) => {
           });
         }
 
-        return res.json(
-          (rows || []).map((driver) => ({
+        const pickupCoords =
+          extractLatLngCoords(selectedPickupLocation) ||
+          getTownCoords(selectedPickupLocation) ||
+          getTownCoords(selectedDistrict);
+
+        const enriched = (rows || []).map((driver) => {
+          const driverCoords =
+            extractLatLngCoords(driver.location) ||
+            getTownCoords(driver.location) ||
+            getTownCoords(driver.district);
+
+          const distanceFromPickupKm =
+            pickupCoords && driverCoords
+              ? calcStraightLineKm(pickupCoords, driverCoords)
+              : null;
+
+          return {
             ...driver,
             available: Boolean(driver.available),
             availableForDate: Boolean(driver.availableForDate),
-            sameDistrict: Boolean(driver.sameDistrict)
-          }))
-        );
+            sameDistrict: Boolean(driver.sameDistrict),
+            distanceFromPickupKm
+          };
+        });
+
+        enriched.sort((a, b) => {
+          if (a.availableForDate !== b.availableForDate) {
+            return a.availableForDate ? -1 : 1;
+          }
+
+          if (
+            a.distanceFromPickupKm != null &&
+            b.distanceFromPickupKm != null
+          ) {
+            if (a.distanceFromPickupKm !== b.distanceFromPickupKm) {
+              return a.distanceFromPickupKm - b.distanceFromPickupKm;
+            }
+          } else if (a.distanceFromPickupKm != null) {
+            return -1;
+          } else if (b.distanceFromPickupKm != null) {
+            return 1;
+          }
+
+          if (a.sameDistrict !== b.sameDistrict) {
+            return a.sameDistrict ? -1 : 1;
+          }
+
+          return Number(a.id) - Number(b.id);
+        });
+
+        return res.json(enriched);
       }
     );
   }
 
-  // If a booking ID is supplied, read its district
+  // If a booking ID is supplied, read its district, pickup & date
   // securely from the database.
   if (bookingId !== undefined) {
     const id = Number(bookingId);
@@ -1156,6 +1686,7 @@ app.get("/api/drivers", (req, res) => {
     const bookingQuery = `
       SELECT
         pickupDistrict,
+        pickupLocation,
         CONVERT(VARCHAR(10), travelDate, 23) AS travelDate
       FROM Bookings
       WHERE id = ?
@@ -1186,6 +1717,7 @@ app.get("/api/drivers", (req, res) => {
 
         return loadDrivers(
           booking.pickupDistrict || null,
+          booking.pickupLocation || null,
           booking.travelDate
         );
       }
@@ -1207,7 +1739,7 @@ app.get("/api/drivers", (req, res) => {
     }
   }
 
-  return loadDrivers(null, travelDate || null);
+  return loadDrivers(null, null, travelDate || null);
 });
 
 
@@ -1500,7 +2032,7 @@ app.post(
         req.session.user.email.trim().toLowerCase(),
         autoFallbackEnabled
       ],
-      (error, rows) => {
+      async (error, rows) => {
         if (error) {
           console.error("Driver Request Error:", error);
 
@@ -1521,6 +2053,12 @@ app.post(
           return res.status(result.resultCode).json({
             message: result.message
           });
+        }
+
+        try {
+          await recalculateBookingPricing(bookingIdNumber);
+        } catch (calcErr) {
+          console.error("Driver Request Pricing Calc Error:", calcErr.message);
         }
 
         res.status(201).json({
@@ -1776,19 +2314,13 @@ VALUES
 
 
  // 12.3 GET TRANSLATOR BOOKING REQUESTS
-
 app.get(
   "/api/translator-requests",
   requireRole("translator"),
   (req, res) => {
-    const translatorId = Number(
-      req.session.user.translatorId
-    );
+    const translatorId = Number(req.session.user.translatorId);
 
-    if (
-      !Number.isInteger(translatorId) ||
-      translatorId < 1
-    ) {
+    if (!Number.isInteger(translatorId) || translatorId < 1) {
       return res.status(403).json({
         message: "Translator profile not found"
       });
@@ -1803,7 +2335,6 @@ app.get(
       BEGIN TRY
         BEGIN TRANSACTION;
 
-        -- Cancel pending requests for cancelled bookings
         UPDATE tr
         SET
           tr.status = 'Cancelled',
@@ -1815,16 +2346,13 @@ app.get(
           AND tr.status = 'Pending'
           AND b.status = 'Cancelled';
 
-        -- Expire pending requests after 10 minutes
         UPDATE TranslatorRequests
         SET
           status = 'Expired',
           respondedAt = SYSDATETIME()
         WHERE translatorId = @translatorId
           AND status = 'Pending'
-          AND createdAt <= DATEADD(
-            MINUTE, -10, SYSDATETIME()
-          );
+          AND createdAt <= DATEADD(MINUTE, -10, SYSDATETIME());
 
         COMMIT TRANSACTION;
       END TRY
@@ -1842,79 +2370,81 @@ app.get(
         tr.status,
         tr.createdAt,
         tr.respondedAt,
-
-
-
-CASE
-  WHEN tr.status = 'Pending' THEN
-    CASE
-      WHEN DATEDIFF(
-        SECOND,
-        SYSDATETIME(),
-        DATEADD(MINUTE, 10, tr.createdAt)
-      ) > 0
-      THEN DATEDIFF(
-        SECOND,
-        SYSDATETIME(),
-        DATEADD(MINUTE, 10, tr.createdAt)
-      )
-      ELSE 0
-    END
-  ELSE 0
-END AS remainingSeconds,
-
-
-
-
+        CASE
+          WHEN tr.status = 'Pending' THEN
+            CASE
+              WHEN DATEDIFF(
+                SECOND,
+                SYSDATETIME(),
+                DATEADD(MINUTE, 10, tr.createdAt)
+              ) > 0
+              THEN DATEDIFF(
+                SECOND,
+                SYSDATETIME(),
+                DATEADD(MINUTE, 10, tr.createdAt)
+              )
+              ELSE 0
+            END
+          ELSE 0
+        END AS remainingSeconds,
         b.name AS customerName,
-        b.travelDate,
+        CONVERT(VARCHAR(10), b.travelDate, 23) AS travelDate,
         b.people,
         b.status AS bookingStatus,
-
+        b.pickupLocation,
+        b.dropoffLocation,
+        b.pickupDistrict,
+        b.tripType,
         t.name AS tourName,
-
+        t.location AS tourLocation,
         translator.name AS translatorName,
         translator.languages,
         translator.feePerDay
-
       FROM TranslatorRequests tr
-
       INNER JOIN Bookings b
         ON tr.bookingId = b.id
-
       INNER JOIN Tours t
         ON b.tourId = t.id
-
       INNER JOIN Translators translator
         ON tr.translatorId = translator.id
-
       WHERE tr.translatorId = @translatorId
-
       ORDER BY tr.createdAt DESC, tr.id DESC;
     `;
 
-    sql.query(
-      connectionString,
-      query,
-      [translatorId],
-      (error, rows) => {
-        if (error) {
-          console.error(
-            "Get Translator Requests Error:",
-            error
-          );
+    sql.query(connectionString, query, [translatorId], (error, rows) => {
+      if (error) {
+        console.error("Get Translator Requests Error:", error);
 
-          return res.status(500).json({
-            message: "Failed to load translator requests"
-          });
-        }
-
-        res.json({
-          message: "Translator requests loaded",
-          requests: rows || []
+        return res.status(500).json({
+          message: "Failed to load translator requests"
         });
       }
-    );
+
+      const items = (rows || []).map((row) => {
+        const { actualTourLocation, actualDropoffLocation } =
+          parseBookingLocations(
+            row.tourLocation,
+            row.pickupLocation,
+            row.dropoffLocation
+          );
+        const fee = Number(row.feePerDay || 0);
+        const advance10 = Math.round(fee * 0.1 * 100) / 100;
+        const balance90 = Math.round((fee - advance10) * 100) / 100;
+
+        return {
+          ...row,
+          destination: actualTourLocation || row.tourLocation || row.tourName,
+          dropoffLocation: actualDropoffLocation,
+          advance10,
+          balance90
+        };
+      });
+
+      res.json({
+        message: "Translator requests loaded",
+        requests: items
+      });
+    });
   }
 );
 
@@ -2121,7 +2651,7 @@ app.patch(
       connectionString,
       query,
       [requestId, translatorId, newStatus],
-      (error, rows) => {
+      async (error, rows) => {
         if (error) {
           console.error(
             "Translator Response Error:",
@@ -2145,6 +2675,14 @@ app.patch(
           return res.status(result.resultCode).json({
             message: result.message
           });
+        }
+
+        if (result.status === "Accepted" && result.bookingId) {
+          try {
+            await recalculateBookingPricing(result.bookingId);
+          } catch (calcErr) {
+            console.error("Translator Pricing Update Error:", calcErr.message);
+          }
         }
 
         return res.json({
@@ -2291,15 +2829,7 @@ app.get(
 
 
 
-
-
-
-
-
-
 // 13. GET DRIVER REQUESTS
-
-
 app.get(
   "/api/driver-requests",
   requireLogin,
@@ -2332,62 +2862,110 @@ app.get(
       values = [driverId];
     }
 
-    
+    const query = `
+      SELECT
+        dr.id,
+        dr.bookingId,
+        dr.driverId,
+        d.name AS driverName,
+        d.location AS driverLocation,
+        t.name AS tourName,
+        t.location AS tourLocation,
+        b.name AS customerName,
+        CONVERT(VARCHAR(10), b.travelDate, 23) AS travelDate,
+        b.people AS people,
+        b.status AS bookingStatus,
+        b.pickupLocation,
+        b.dropoffLocation,
+        b.tripType,
+        b.pickupDistrict,
+        CAST(0 AS DECIMAL(10,2)) AS basePrice,
+        b.travelCharge,
+        b.totalPrice,
+        b.driverPickupKm,
+        b.outboundKm,
+        b.returnKm,
+        b.extraPickupKm,
+        b.driverReturnKm,
+        dr.status,
+        CONVERT(VARCHAR(33), dr.createdAt, 126) AS createdAt,
+        CASE
+          WHEN DATEADD(MINUTE, 10, dr.createdAt) <= SYSDATETIME()
+            THEN 0
+          ELSE DATEDIFF(
+            SECOND,
+            SYSDATETIME(),
+            DATEADD(MINUTE, 10, dr.createdAt)
+          )
+        END AS remainingSeconds
+      FROM DriverRequests dr
+      INNER JOIN Bookings b
+        ON dr.bookingId = b.id
+      INNER JOIN Tours t
+        ON b.tourId = t.id
+      INNER JOIN Drivers d
+        ON dr.driverId = d.id
+      WHERE ${condition}
+      ORDER BY dr.id DESC
+    `;
 
-const query = `
-  SELECT
-    dr.id,
-    dr.bookingId,
-    dr.driverId,
-    d.name AS driverName,
-    t.name AS tourName,
-    b.name AS customerName,
-    CONVERT(VARCHAR(10), b.travelDate, 23) AS travelDate,
-    
-b.people AS people,
-dr.status,
-CONVERT(VARCHAR(33), dr.createdAt, 126) AS createdAt,
-CASE
-  WHEN DATEADD(MINUTE, 10, dr.createdAt) <= SYSDATETIME()
-    THEN 0
-  ELSE DATEDIFF(
-    SECOND,
-    SYSDATETIME(),
-    DATEADD(MINUTE, 10, dr.createdAt)
-  )
-END AS remainingSeconds
+    sql.query(connectionString, query, values, (error, rows) => {
+      if (error) {
+        console.error("Requests Error:", error);
 
-  FROM DriverRequests dr
-  INNER JOIN Bookings b
-    ON dr.bookingId = b.id
-  INNER JOIN Tours t
-    ON b.tourId = t.id
-  INNER JOIN Drivers d
-    ON dr.driverId = d.id
-  WHERE ${condition}
-  ORDER BY dr.id DESC
-`;
-
-
-
-    sql.query(
-      connectionString,
-      query,
-      values,
-      (error, rows) => {
-        if (error) {
-          console.error("Requests Error:", error);
-
-          return res.status(500).json({
-            message: "Failed to load driver requests"
-          });
-        }
-
-        res.json(rows);
+        return res.status(500).json({
+          message: "Failed to load driver requests"
+        });
       }
-    );
+
+      const items = (rows || []).map((row) => {
+        const { actualTourLocation, actualDropoffLocation } =
+          parseBookingLocations(
+            row.tourLocation,
+            row.pickupLocation,
+            row.dropoffLocation
+          );
+
+        const isOneWay =
+          String(row.tripType || "round-trip").trim().toLowerCase() ===
+          "one-way";
+        const pKm = Number(row.driverPickupKm || 0);
+        const oKm = Number(row.outboundKm || 0);
+        const rKm = isOneWay ? 0 : Number(row.returnKm || 0);
+        const dRetKm = isOneWay ? Number(row.driverReturnKm || 0) : 0;
+
+        const driverEarning =
+          Math.round(
+            (pKm * RATES.driverPickup +
+              oKm * RATES.customerGoing +
+              rKm * RATES.customerReturn +
+              dRetKm * RATES.driverReturn) *
+              100
+          ) / 100;
+
+        const driverAdvance10 = Math.round(driverEarning * 0.1 * 100) / 100;
+        const driverBalance90 =
+          Math.round((driverEarning - driverAdvance10) * 100) / 100;
+
+        return {
+          ...row,
+          basePrice: 0,
+          destination: actualTourLocation || row.tourLocation || row.tourName,
+          dropoffLocation: actualDropoffLocation,
+          driverEarning,
+          driverAdvance10,
+          driverBalance90
+        };
+      });
+
+      res.json(items);
+    });
   }
 );
+
+
+
+
 
 
 // 14. ACCEPT / REJECT DRIVER REQUEST
@@ -2550,15 +3128,9 @@ END
             SET status = 'Accepted'
             WHERE id = @requestId;
 
-            UPDATE Bookings
-            SET status = 'Confirmed'
-            WHERE id = @bookingId;
-
-            -- Do not set Drivers.available = 0 here.
-            -- Availability is checked per travel date.
-
+            -- Booking stays Pending until customer pays 10% advance
             SET @message =
-              N'Driver request accepted successfully!';
+              N'Driver request accepted! Awaiting customer 10% advance payment to confirm booking.';
           END
         END
 
