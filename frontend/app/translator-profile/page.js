@@ -1,4 +1,3 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
@@ -23,9 +22,53 @@ const LANGUAGE_OPTIONS = [
   "Russian"
 ];
 
+const SRI_LANKA_DISTRICTS = [
+  "Colombo",
+  "Gampaha",
+  "Kalutara",
+  "Kandy",
+  "Matale",
+  "Nuwara Eliya",
+  "Galle",
+  "Matara",
+  "Hambantota",
+  "Jaffna",
+  "Kilinochchi",
+  "Mannar",
+  "Vavuniya",
+  "Mullaitivu",
+  "Batticaloa",
+  "Ampara",
+  "Trincomalee",
+  "Kurunegala",
+  "Puttalam",
+  "Anuradhapura",
+  "Polonnaruwa",
+  "Badulla",
+  "Monaragala",
+  "Ratnapura",
+  "Kegalle"
+];
+
+function unpackLanguagesAndDistrict(rawLanguages) {
+  const parts = String(rawLanguages || "").split(" ||| ");
+  return {
+    languages: (parts[0] || "").trim(),
+    district: (parts[1] || "").trim()
+  };
+}
+
+function packLanguagesAndDistrict(languages, district) {
+  const cleanLangs = String(languages || "").trim();
+  const cleanDist = String(district || "").trim();
+  if (!cleanDist) return cleanLangs;
+  return `${cleanLangs} ||| ${cleanDist}`;
+}
+
 const emptyProfile = {
   name: "",
   languages: "",
+  district: "",
   feePerDay: "",
   available: true
 };
@@ -46,25 +89,23 @@ function TranslatorProfilePage() {
 
     async function loadProfile() {
       try {
-        const response = await fetch(
-          `${API}/api/translator-profile`,
-          {
-            credentials: "include",
-            cache: "no-store"
-          }
-        );
+        const response = await fetch(`${API}/api/translator-profile`, {
+          credentials: "include",
+          cache: "no-store"
+        });
 
         const data = await response.json();
 
         if (!response.ok) {
-          throw new Error(
-            data.message || "Failed to load profile"
-          );
+          throw new Error(data.message || "Failed to load profile");
         }
+
+        const unpacked = unpackLanguagesAndDistrict(data.languages);
 
         const loadedProfile = {
           name: data.name || "",
-          languages: data.languages || "",
+          languages: unpacked.languages,
+          district: data.district || unpacked.district || "",
           feePerDay: String(data.feePerDay ?? ""),
           available: Boolean(data.available)
         };
@@ -74,21 +115,16 @@ function TranslatorProfilePage() {
         setProfile(loadedProfile);
         setSavedProfile(loadedProfile);
 
-        const profileTranslatorId =
-          data.translatorId ?? data.id;
+        const profileTranslatorId = data.translatorId ?? data.id;
 
         if (profileTranslatorId != null) {
           setTranslatorId(profileTranslatorId);
         } else {
-          // Fallback: get translator ID from login session
           try {
-            const meResponse = await fetch(
-              `${API}/api/me`,
-              {
-                credentials: "include",
-                cache: "no-store"
-              }
-            );
+            const meResponse = await fetch(`${API}/api/me`, {
+              credentials: "include",
+              cache: "no-store"
+            });
 
             const meData = await meResponse.json();
 
@@ -97,10 +133,7 @@ function TranslatorProfilePage() {
               setTranslatorId(user.translatorId ?? null);
             }
           } catch (sessionError) {
-            console.error(
-              "Failed to load translator ID:",
-              sessionError
-            );
+            console.error("Failed to load translator ID:", sessionError);
           }
         }
       } catch (err) {
@@ -143,9 +176,9 @@ function TranslatorProfilePage() {
 
       return {
         ...previous,
-        languages: LANGUAGE_OPTIONS
-          .filter((item) => updated.includes(item))
-          .join(", ")
+        languages: LANGUAGE_OPTIONS.filter((item) =>
+          updated.includes(item)
+        ).join(", ")
       };
     });
   }
@@ -174,35 +207,39 @@ function TranslatorProfilePage() {
     setError("");
     setMessage("");
 
+    const packedLanguages = packLanguagesAndDistrict(
+      profile.languages,
+      profile.district
+    );
+
     try {
-      const response = await fetch(
-        `${API}/api/translator-profile`,
-        {
-          method: "PATCH",
-          credentials: "include",
-          headers: {
-            "Content-Type": "application/json"
-          },
-          body: JSON.stringify({
-            name: profile.name,
-            languages: profile.languages,
-            feePerDay: profile.feePerDay,
-            available: profile.available
-          })
-        }
-      );
+      const response = await fetch(`${API}/api/translator-profile`, {
+        method: "PATCH",
+        credentials: "include",
+        headers: {
+          "Content-Type": "application/json"
+        },
+        body: JSON.stringify({
+          name: profile.name,
+          languages: packedLanguages,
+          district: profile.district,
+          feePerDay: profile.feePerDay,
+          available: profile.available
+        })
+      });
 
       const data = await response.json();
 
       if (!response.ok) {
-        throw new Error(
-          data.message || "Failed to save profile"
-        );
+        throw new Error(data.message || "Failed to save profile");
       }
+
+      const unpacked = unpackLanguagesAndDistrict(data.translator.languages);
 
       const updatedProfile = {
         name: data.translator.name,
-        languages: data.translator.languages,
+        languages: unpacked.languages,
+        district: data.translator.district || unpacked.district || profile.district,
         feePerDay: String(data.translator.feePerDay),
         available: Boolean(data.translator.available)
       };
@@ -211,8 +248,7 @@ function TranslatorProfilePage() {
       setSavedProfile(updatedProfile);
 
       const updatedTranslatorId =
-        data.translator.translatorId ??
-        data.translator.id;
+        data.translator.translatorId ?? data.translator.id;
 
       if (updatedTranslatorId != null) {
         setTranslatorId(updatedTranslatorId);
@@ -246,15 +282,13 @@ function TranslatorProfilePage() {
         fontFamily: "Arial"
       }}
     >
-      <Link href="/translator-dashboard">
-        ← Back to Translator Dashboard
-      </Link>
+      <Link href="/translator-dashboard">← Back to Translator Dashboard</Link>
 
       <h1>My Translator Profile</h1>
 
       <p>
-        Manage your personal information, languages,
-        daily fee and availability.
+        Manage your personal information, languages, base district, daily fee
+        and availability.
       </p>
 
       {loading && <p>Loading profile...</p>}
@@ -281,9 +315,7 @@ function TranslatorProfilePage() {
             backgroundColor: "#f9fafb"
           }}
         >
-          <h2 style={{ marginTop: 0 }}>
-            {profile.name}
-          </h2>
+          <h2 style={{ marginTop: 0 }}>{profile.name}</h2>
 
           <p>
             Current Status:{" "}
@@ -292,9 +324,7 @@ function TranslatorProfilePage() {
                 color: profile.available ? "green" : "red"
               }}
             >
-              {profile.available
-                ? "Available"
-                : "Unavailable"}
+              {profile.available ? "Available" : "Unavailable"}
             </strong>
           </p>
 
@@ -315,7 +345,29 @@ function TranslatorProfilePage() {
               style={inputStyle}
             />
 
-            {/* Languages */}
+            <label htmlFor="translatorDistrict">
+              <strong>Base District</strong>
+            </label>
+
+            <select
+              id="translatorDistrict"
+              name="district"
+              value={profile.district}
+              onChange={handleChange}
+              disabled={!editing || saving}
+              style={{
+                ...inputStyle,
+                backgroundColor: editing ? "white" : "#f3f4f6"
+              }}
+            >
+              <option value="">Select Your District</option>
+              {SRI_LANKA_DISTRICTS.map((dist) => (
+                <option key={dist} value={dist}>
+                  {dist}
+                </option>
+              ))}
+            </select>
+
             <div style={{ marginBottom: "20px" }}>
               <label>
                 <strong>Languages</strong>
@@ -366,9 +418,7 @@ function TranslatorProfilePage() {
                           type="checkbox"
                           checked={selected}
                           disabled={!editing || saving}
-                          onChange={() =>
-                            toggleLanguage(language)
-                          }
+                          onChange={() => toggleLanguage(language)}
                         />
 
                         {language}
@@ -388,7 +438,6 @@ function TranslatorProfilePage() {
               </p>
             </div>
 
-            {/* Daily Fee */}
             <label htmlFor="feePerDay">
               <strong>Daily Fee (LKR)</strong>
             </label>
@@ -407,7 +456,6 @@ function TranslatorProfilePage() {
               style={inputStyle}
             />
 
-            {/* Availability */}
             <div
               style={{
                 padding: "18px",
@@ -421,9 +469,7 @@ function TranslatorProfilePage() {
                   display: "flex",
                   gap: "12px",
                   alignItems: "center",
-                  cursor: editing
-                    ? "pointer"
-                    : "default"
+                  cursor: editing ? "pointer" : "default"
                 }}
               >
                 <input
@@ -438,9 +484,7 @@ function TranslatorProfilePage() {
                   }
                 />
 
-                <strong>
-                  Available for Translation Requests
-                </strong>
+                <strong>Available for Translation Requests</strong>
               </label>
 
               <p
@@ -450,13 +494,11 @@ function TranslatorProfilePage() {
                   marginBottom: 0
                 }}
               >
-                Turn this off when you cannot accept
-                new translation requests.
+                Turn this off when you cannot accept new translation requests.
                 Existing accepted requests are not cancelled.
               </p>
             </div>
 
-            {/* Action Buttons */}
             {!editing ? (
               <button
                 type="button"
@@ -492,14 +534,10 @@ function TranslatorProfilePage() {
                     color: "white",
                     border: "none",
                     borderRadius: "6px",
-                    cursor: saving
-                      ? "not-allowed"
-                      : "pointer"
+                    cursor: saving ? "not-allowed" : "pointer"
                   }}
                 >
-                  {saving
-                    ? "Saving..."
-                    : "Save Changes"}
+                  {saving ? "Saving..." : "Save Changes"}
                 </button>
 
                 <button
@@ -520,7 +558,6 @@ function TranslatorProfilePage() {
             )}
           </form>
 
-          {/* TRANSLATOR RATINGS AND REVIEWS */}
           <div
             style={{
               marginTop: "30px",
@@ -535,10 +572,7 @@ function TranslatorProfilePage() {
             </h3>
 
             {translatorId != null ? (
-              <RatingDisplay
-                type="translator"
-                personId={translatorId}
-              />
+              <RatingDisplay type="translator" personId={translatorId} />
             ) : (
               <p style={{ color: "#6b7280" }}>
                 Translator rating information is unavailable.

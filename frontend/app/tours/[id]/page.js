@@ -5,6 +5,31 @@ import { connection } from "next/server";
 import BookingForm from "../../components/BookingForm";
 import AuthGuard from "../../components/AuthGuard";
 
+function parseTourLocation(rawLocation) {
+  const str = String(rawLocation || "");
+  const sepIndex = str.indexOf(" ||| ");
+  if (sepIndex === -1) {
+    return { location: str.trim(), description: "" };
+  }
+  return {
+    location: str.slice(0, sepIndex).trim(),
+    description: str.slice(sepIndex + 5).trim()
+  };
+}
+
+function getTourImageSrc(tour, cleanLocation) {
+  const combined = `${cleanLocation} ${tour?.name || ""}`.toLowerCase();
+  const knownPlaces = ["sigiriya", "galle", "kandy", "ella", "nuwara-eliya", "colombo"];
+  for (const place of knownPlaces) {
+    const keyword = place.replace("-", " ");
+    if (combined.includes(keyword) || combined.includes(place)) {
+      return `/images/${place}.jpg`;
+    }
+  }
+  const slug = cleanLocation.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return slug ? `/images/${slug}.jpg` : "/images/kandy.jpg";
+}
+
 export default async function TourDetails({ params }) {
   await connection();
   const { id } = await params;
@@ -25,6 +50,9 @@ export default async function TourDetails({ params }) {
     notFound();
   }
 
+  const parsed = parseTourLocation(tour.location);
+  const imageSrc = getTourImageSrc(tour, parsed.location);
+
   return (
     <main
       style={{
@@ -39,7 +67,7 @@ export default async function TourDetails({ params }) {
       <h1>{tour.name}</h1>
 
       <Image
-        src={`/images/${tour.location.toLowerCase()}.jpg`}
+        src={imageSrc}
         alt={tour.name}
         width={600}
         height={400}
@@ -54,7 +82,26 @@ export default async function TourDetails({ params }) {
 
       <h2>Tour Information</h2>
 
-      <p>Destination: {tour.location}</p>
+      <p>
+        <strong>Destination:</strong> {parsed.location}
+      </p>
+
+      {parsed.description && (
+        <p
+          style={{
+            maxWidth: "650px",
+            fontSize: "15px",
+            color: "#374151",
+            lineHeight: "1.6",
+            backgroundColor: "#f8fafc",
+            padding: "14px",
+            borderRadius: "8px",
+            border: "1px solid #e2e8f0"
+          }}
+        >
+          {parsed.description}
+        </p>
+      )}
 
       <div
         style={{
@@ -65,10 +112,6 @@ export default async function TourDetails({ params }) {
           border: "1px solid #bbf7d0"
         }}
       >
-        
-
-        
-
         <p style={{ marginBottom: 0 }}>
           A <strong>10% advance deposit</strong> of the total trip price is
           required after driver acceptance to confirm the booking; the remaining{" "}
@@ -82,7 +125,7 @@ export default async function TourDetails({ params }) {
         <AuthGuard role="customer">
           <BookingForm
             tourId={tour.id}
-            tourLocation={tour.location || ""}
+            tourLocation={parsed.location || ""}
             tourName={tour.name || ""}
           />
         </AuthGuard>

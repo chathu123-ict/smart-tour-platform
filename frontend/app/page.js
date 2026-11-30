@@ -8,6 +8,32 @@ import LogoutButton from "./components/LogoutButton";
 
 const API = "http://127.0.0.1:5000";
 
+function parseTourData(rawLocation) {
+  const parts = String(rawLocation || "").split(" ||| ");
+  return {
+    location: (parts[0] || "").trim(),
+    description: (parts[1] || "").trim(),
+    savedImage: (parts[2] || "").trim()
+  };
+}
+
+function getTourImageSrc(tour, cleanLocation, savedImage) {
+  if (savedImage) {
+    return `/images/${savedImage}`;
+  }
+
+  const combined = `${cleanLocation} ${tour?.name || ""}`.toLowerCase();
+  const knownPlaces = ["sigiriya", "galle", "kandy", "ella", "nuwara-eliya", "colombo"];
+  for (const place of knownPlaces) {
+    const keyword = place.replace("-", " ");
+    if (combined.includes(keyword) || combined.includes(place)) {
+      return `/images/${place}.jpg`;
+    }
+  }
+  const slug = cleanLocation.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return slug ? `/images/${slug}.jpg` : "/images/kandy.jpg";
+}
+
 export default function Home() {
   const [tours, setTours] = useState([]);
   const [user, setUser] = useState(null);
@@ -19,7 +45,6 @@ export default function Home() {
     let active = true;
 
     async function loadPage() {
-      // Load tour packages
       try {
         const toursResponse = await fetch(`${API}/api/tours`, {
           cache: "no-store"
@@ -44,7 +69,6 @@ export default function Home() {
         }
       }
 
-      // Check logged-in user and role
       try {
         const sessionResponse = await fetch(`${API}/api/me`, {
           credentials: "include",
@@ -82,7 +106,6 @@ export default function Home() {
     };
   }, []);
 
-  // Normalize role
   const role = String(user?.role || "")
     .trim()
     .toLowerCase();
@@ -99,7 +122,6 @@ export default function Home() {
         fontFamily: "Arial"
       }}
     >
-      {/* Login / Register / Logout */}
       <div
         style={{
           display: "flex",
@@ -151,7 +173,6 @@ export default function Home() {
         )}
       </div>
 
-      {/* Navigation */}
       <header className="navbar">
         <h2>Smart Tour</h2>
 
@@ -185,12 +206,10 @@ export default function Home() {
         </nav>
       </header>
 
-      {/* Home Content */}
       <h1>Welcome to Smart Tour Sri Lanka</h1>
 
       <p>Explore beautiful destinations in Sri Lanka!</p>
 
-      {/* Custom Map Tour Banner */}
       <div
         style={{
           backgroundColor: "#f0fdf4",
@@ -235,34 +254,63 @@ export default function Home() {
         <p>No tour packages available.</p>
       )}
 
-      {/* Tour Cards */}
       <div className="tour-grid">
-        {tours.map((tour) => (
-          <div key={tour.id} className="tour-card">
-            <Image
-              src={`/images/${String(tour.location || "").toLowerCase()}.jpg`}
-              alt={tour.name}
-              width={600}
-              height={400}
-              loading="eager"
-              className="tour-image"
-            />
+        {tours.map((tour) => {
+          const parsed = parseTourData(tour.location);
+          const imageSrc = getTourImageSrc(
+            tour,
+            parsed.location,
+            parsed.savedImage
+          );
 
-            <h3>{tour.name}</h3>
+          return (
+            <div key={tour.id} className="tour-card">
+              <Image
+                src={imageSrc}
+                alt={tour.name}
+                width={600}
+                height={400}
+                loading="eager"
+                unoptimized
+                className="tour-image"
+              />
 
-            <p>Location: {tour.location}</p>
+              <h3>{tour.name}</h3>
 
-            <p style={{ fontSize: "13px", color: "#4b5563", lineHeight: "1.45" }}>
-              * Note: The price is calculated based on the
-              road distance, trip type, and the driver&apos;s and optional
-              translator&apos;s charges.
-            </p>
+              <p>
+                <strong>Location:</strong> {parsed.location || "Custom"}
+              </p>
 
-            <Link href={`/tours/${tour.id}`} className="details-btn">
-              View Details
-            </Link>
-          </div>
-        ))}
+              {parsed.description && (
+                <p
+                  style={{
+                    fontSize: "13.5px",
+                    color: "#374151",
+                    lineHeight: "1.45"
+                  }}
+                >
+                  {parsed.description}
+                </p>
+              )}
+
+              <p
+                style={{
+                  fontSize: "13px",
+                  color: "#4b5563",
+                  lineHeight: "1.45"
+                }}
+              >
+                • Note: The price is calculated based on the road distance,
+                trip type, and the driver&apos;s and optional translator&apos;s
+                charges.
+              </p>
+
+              <Link href={`/tours/${tour.id}`} className="details-btn">
+                View Details
+              </Link>
+            </div>
+          );
+        })}
       </div>
     </main>
   );

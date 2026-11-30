@@ -10,7 +10,12 @@ const app = express();
 const PORT = 5000;
 
 
+
+
 const DRIVER_REQUEST_TIMEOUT_MINUTES = 10;
+
+const fs = require("fs");
+const path = require("path");
 
 
 
@@ -356,7 +361,9 @@ app.use(cors({
   credentials: true
 }));
 
-app.use(express.json());
+
+app.use(express.json({ limit: "10mb" }));
+app.use(express.urlencoded({ limit: "10mb", extended: true }));
 
 app.use(session({
   secret: process.env.SESSION_SECRET,
@@ -4343,21 +4350,75 @@ app.get(
   }
 );
 
-// ADD NEW TOUR
 
+// UPLOAD TOUR IMAGE TO FRONTEND PUBLIC/IMAGES
+app.post(
+  "/api/admin/upload-tour-image",
+  requireRole("admin"),
+  (req, res) => {
+    try {
+      const dataUrl = String(req.body?.dataUrl || "");
+      const match = dataUrl.match(/^data:image\/(png|jpeg|jpg|webp);base64,(.+)$/i);
+
+      if (!match) {
+        return res.status(400).json({
+          message: "Please select a valid PNG, JPG, or WEBP image"
+        });
+      }
+
+      const ext = match[1].toLowerCase() === "jpeg" ? "jpg" : match[1].toLowerCase();
+      const buffer = Buffer.from(match[2], "base64");
+
+      if (buffer.length > 5 * 1024 * 1024) {
+        return res.status(400).json({
+          message: "Image size must be under 5MB"
+        });
+      }
+
+      const imagesDir = path.join(__dirname, "..", "frontend", "public", "images");
+      if (!fs.existsSync(imagesDir)) {
+        fs.mkdirSync(imagesDir, { recursive: true });
+      }
+
+      const fileName = `tour-${Date.now()}.${ext}`;
+      const filePath = path.join(imagesDir, fileName);
+
+      fs.writeFileSync(filePath, buffer);
+
+      return res.status(201).json({
+        message: "Image uploaded successfully",
+        fileName
+      });
+    } catch (error) {
+      console.error("Upload Tour Image Error:", error);
+      return res.status(500).json({
+        message: "Failed to upload image"
+      });
+    }
+  }
+);
+
+
+// ADD NEW TOUR
 app.post(
   "/api/admin/tours",
   requireRole("admin"),
   (req, res) => {
-    const result = validateTour(req.body);
+    const name = String(req.body?.name || "").trim();
+    const location = String(req.body?.location || "").trim();
+    const price = 0;
 
-    if (result.error) {
+    if (name.length < 2 || name.length > 100) {
       return res.status(400).json({
-        message: result.error
+        message: "Tour name must be between 2 and 100 characters"
       });
     }
 
-    const { name, location, price } = result.tour;
+    if (location.length < 2 || location.length > 250) {
+      return res.status(400).json({
+        message: "Location and description must be between 2 and 250 characters"
+      });
+    }
 
     const query = `
       INSERT INTO Tours (name, location, price)
@@ -4392,7 +4453,6 @@ app.post(
 );
 
 // UPDATE EXISTING TOUR
-
 app.patch(
   "/api/admin/tours/:id",
   requireRole("admin"),
@@ -4405,15 +4465,21 @@ app.patch(
       });
     }
 
-    const result = validateTour(req.body);
+    const name = String(req.body?.name || "").trim();
+    const location = String(req.body?.location || "").trim();
+    const price = 0;
 
-    if (result.error) {
+    if (name.length < 2 || name.length > 100) {
       return res.status(400).json({
-        message: result.error
+        message: "Tour name must be between 2 and 100 characters"
       });
     }
 
-    const { name, location, price } = result.tour;
+    if (location.length < 2 || location.length > 250) {
+      return res.status(400).json({
+        message: "Location and description must be between 2 and 250 characters"
+      });
+    }
 
     const query = `
       UPDATE Tours
@@ -4456,6 +4522,8 @@ app.patch(
     );
   }
 );
+
+
 
 // DELETE TOUR - BLOCK IF BOOKINGS EXIST
 

@@ -49,13 +49,57 @@ const DISTRICT_COORDS = {
   Kegalle: { lat: 7.2513, lng: 80.3464 }
 };
 
+const TOWN_TO_DISTRICT = {
+  sigiriya: "Matale",
+  dambulla: "Matale",
+  ella: "Badulla",
+  haputale: "Badulla",
+  bandarawela: "Badulla",
+  peradeniya: "Kandy",
+  negombo: "Gampaha",
+  unawatuna: "Galle",
+  hikkaduwa: "Galle",
+  mirissa: "Matara",
+  weligama: "Matara",
+  tangalle: "Hambantota",
+  yala: "Hambantota"
+};
+
+function unpackLanguagesAndDistrict(rawLanguages) {
+  const parts = String(rawLanguages || "").split(" ||| ");
+  return {
+    languages: (parts[0] || "").trim(),
+    district: (parts[1] || "").trim()
+  };
+}
+
+function cleanPackedDestination(rawText) {
+  return String(rawText || "").split(" ||| ")[0].trim();
+}
+
 function parseLatLng(text) {
   if (!text) return null;
-  const m = String(text).match(/(-?\d+\.\d+)\s*,\s*(-?\d+\.\d+)/);
+  const m = String(text).match(/(-?\d+(?:\.\d+)?)\s*,\s*(-?\d+(?:\.\d+)?)/);
   if (!m) return null;
   const lat = Number(m[1]);
   const lng = Number(m[2]);
   return Number.isFinite(lat) && Number.isFinite(lng) ? { lat, lng } : null;
+}
+
+function resolveDistrictName(value) {
+  if (!value) return "";
+  const lower = String(value).toLowerCase();
+  for (const dist of Object.keys(DISTRICT_COORDS)) {
+    if (lower.includes(dist.toLowerCase())) {
+      return dist;
+    }
+  }
+  for (const [town, dist] of Object.entries(TOWN_TO_DISTRICT)) {
+    if (lower.includes(town)) {
+      return dist;
+    }
+  }
+  return "";
 }
 
 function resolveCoords(value) {
@@ -63,11 +107,9 @@ function resolveCoords(value) {
   const parsed = parseLatLng(value);
   if (parsed) return parsed;
 
-  const lower = String(value).toLowerCase();
-  for (const [dist, coords] of Object.entries(DISTRICT_COORDS)) {
-    if (lower.includes(dist.toLowerCase())) {
-      return coords;
-    }
+  const matchedDistrict = resolveDistrictName(value);
+  if (matchedDistrict && DISTRICT_COORDS[matchedDistrict]) {
+    return DISTRICT_COORDS[matchedDistrict];
   }
   return null;
 }
@@ -104,7 +146,6 @@ export default function TranslatorsPage() {
   const [requestSuccess, setRequestSuccess] = useState(false);
   const [autoFallbackEnabled, setAutoFallbackEnabled] = useState(false);
 
-  // Read booking details from URL
   useEffect(() => {
     const params = new URLSearchParams(window.location.search);
     const id = params.get("bookingId");
@@ -118,11 +159,10 @@ export default function TranslatorsPage() {
       setTravelDate(date);
     }
     if (dest) {
-      setDestinationText(dest);
+      setDestinationText(cleanPackedDestination(dest));
     }
   }, []);
 
-  // Load destination context from booking if available
   useEffect(() => {
     if (!bookingId) return;
     let active = true;
@@ -139,14 +179,15 @@ export default function TranslatorsPage() {
 
         const found = list.find((b) => Number(b.id) === Number(bookingId));
         if (found) {
-          const dest =
+          const rawDest =
             found.destination ||
             found.dropoffLocation ||
             found.tourLocation ||
             found.pickupDistrict ||
             "";
-          if (dest && !destinationText) {
-            setDestinationText(dest);
+          const cleanDest = cleanPackedDestination(rawDest);
+          if (cleanDest && !destinationText) {
+            setDestinationText(cleanDest);
           }
           if (found.travelDate && !travelDate) {
             setTravelDate(String(found.travelDate).slice(0, 10));
@@ -163,7 +204,6 @@ export default function TranslatorsPage() {
     };
   }, [bookingId]);
 
-  // Load translators
   useEffect(() => {
     if (!travelDate) {
       setTranslators([]);
@@ -237,12 +277,29 @@ export default function TranslatorsPage() {
     [destinationText]
   );
 
+  const destDistrict = useMemo(
+    () => resolveDistrictName(destinationText),
+    [destinationText]
+  );
+
   const enrichedAndSortedTranslators = useMemo(() => {
     const withDist = translators.map((t) => {
-      const tCoords = resolveCoords(t.location || t.district || "");
+      const unpacked = unpackLanguagesAndDistrict(t.languages);
+      const baseArea = t.location || t.district || unpacked.district || "";
+      const tCoords = resolveCoords(baseArea);
       const distKm =
         destCoords && tCoords ? haversineKm(destCoords, tCoords) : null;
-      return { ...t, approxDistanceKm: distKm };
+      const sameDistrict =
+        Boolean(destDistrict) &&
+        baseArea.toLowerCase() === destDistrict.toLowerCase();
+
+      return {
+        ...t,
+        cleanLanguages: unpacked.languages,
+        baseArea,
+        approxDistanceKm: distKm,
+        sameDistrict
+      };
     });
 
     if (!sortByNearest || !destCoords) {
@@ -250,12 +307,14 @@ export default function TranslatorsPage() {
     }
 
     return [...withDist].sort((a, b) => {
+      if (a.sameDistrict && !b.sameDistrict) return -1;
+      if (!a.sameDistrict && b.sameDistrict) return 1;
       if (a.approxDistanceKm === null && b.approxDistanceKm === null) return 0;
       if (a.approxDistanceKm === null) return 1;
       if (b.approxDistanceKm === null) return -1;
       return a.approxDistanceKm - b.approxDistanceKm;
     });
-  }, [translators, destCoords, sortByNearest]);
+  }, [translators, destCoords, destDistrict, sortByNearest]);
 
   const availableTranslators = enrichedAndSortedTranslators.filter(
     isAvailable
@@ -358,7 +417,6 @@ export default function TranslatorsPage() {
         so they can meet you locally without extra travel fees.
       </p>
 
-      {/* Booking Details */}
       <div
         style={{
           backgroundColor: "#f3f4f6",
@@ -434,7 +492,6 @@ export default function TranslatorsPage() {
         )}
       </div>
 
-      {/* Filters */}
       <div
         style={{
           display: "flex",
@@ -558,21 +615,27 @@ export default function TranslatorsPage() {
                     <h3>{translator.name}</h3>
 
                     <p>
-                      <strong>Languages:</strong> {translator.languages}
+                      <strong>Languages:</strong> {translator.cleanLanguages}
                     </p>
 
-                    {(translator.location || translator.district) && (
+                    {translator.baseArea && (
                       <p>
-                        <strong>Base Area:</strong>{" "}
-                        {translator.location || translator.district}
+                        <strong>Base District:</strong> {translator.baseArea}
                       </p>
                     )}
 
-                    {translator.approxDistanceKm !== null && (
-                      <p style={{ color: "#166534", fontWeight: "bold" }}>
-                        Approx. {translator.approxDistanceKm} km from destination
+                    {translator.sameDistrict && (
+                      <p style={{ color: "#15803d", fontWeight: "bold" }}>
+                        Same District as Destination ({destDistrict})
                       </p>
                     )}
+
+                    {!translator.sameDistrict &&
+                      translator.approxDistanceKm !== null && (
+                        <p style={{ color: "#166534", fontWeight: "bold" }}>
+                          Approx. {translator.approxDistanceKm} km from destination
+                        </p>
+                      )}
 
                     <p>
                       <strong>Daily Fee:</strong> Rs.{" "}
