@@ -1,18 +1,40 @@
-
 "use client";
 
 import { useEffect, useState } from "react";
 import Image from "next/image";
 import Link from "next/link";
-import { useRouter } from "next/navigation";
 
 import LogoutButton from "./components/LogoutButton";
 
 const API = "http://127.0.0.1:5000";
 
-export default function Home() {
-  const router = useRouter();
+function parseTourData(rawLocation) {
+  const parts = String(rawLocation || "").split(" ||| ");
+  return {
+    location: (parts[0] || "").trim(),
+    description: (parts[1] || "").trim(),
+    savedImage: (parts[2] || "").trim()
+  };
+}
 
+function getTourImageSrc(tour, cleanLocation, savedImage) {
+  if (savedImage) {
+    return `/images/${savedImage}`;
+  }
+
+  const combined = `${cleanLocation} ${tour?.name || ""}`.toLowerCase();
+  const knownPlaces = ["sigiriya", "galle", "kandy", "ella", "nuwara-eliya", "colombo"];
+  for (const place of knownPlaces) {
+    const keyword = place.replace("-", " ");
+    if (combined.includes(keyword) || combined.includes(place)) {
+      return `/images/${place}.jpg`;
+    }
+  }
+  const slug = cleanLocation.toLowerCase().replace(/[^a-z0-9]+/g, "-").replace(/^-|-$/g, "");
+  return slug ? `/images/${slug}.jpg` : "/images/kandy.jpg";
+}
+
+export default function Home() {
   const [tours, setTours] = useState([]);
   const [user, setUser] = useState(null);
   const [checkingLogin, setCheckingLogin] = useState(true);
@@ -24,16 +46,9 @@ export default function Home() {
 
     async function loadPage() {
       try {
-        const [toursResponse, sessionResponse] =
-          await Promise.all([
-            fetch(`${API}/api/tours`, {
-              cache: "no-store"
-            }),
-            fetch(`${API}/api/me`, {
-              credentials: "include",
-              cache: "no-store"
-            })
-          ]);
+        const toursResponse = await fetch(`${API}/api/tours`, {
+          cache: "no-store"
+        });
 
         if (!toursResponse.ok) {
           throw new Error("Failed to load tours");
@@ -44,6 +59,21 @@ export default function Home() {
         if (active) {
           setTours(toursData);
         }
+      } catch (err) {
+        if (active) {
+          setError(err.message);
+        }
+      } finally {
+        if (active) {
+          setLoadingTours(false);
+        }
+      }
+
+      try {
+        const sessionResponse = await fetch(`${API}/api/me`, {
+          credentials: "include",
+          cache: "no-store"
+        });
 
         if (sessionResponse.ok) {
           const sessionData = await sessionResponse.json();
@@ -51,16 +81,20 @@ export default function Home() {
           if (active) {
             setUser(sessionData.user || null);
           }
+        } else {
+          if (active) {
+            setUser(null);
+          }
         }
+      } catch (err) {
+        console.error("Session check error:", err);
 
-      } catch (error) {
         if (active) {
-          setError(error.message);
+          setUser(null);
         }
       } finally {
         if (active) {
           setCheckingLogin(false);
-          setLoadingTours(false);
         }
       }
     }
@@ -72,35 +106,14 @@ export default function Home() {
     };
   }, []);
 
-  const role = String(user?.role || "").toLowerCase();
+  const role = String(user?.role || "")
+    .trim()
+    .toLowerCase();
 
-  function openBookingDashboard() {
-    if (!user) {
-      router.push("/login?next=%2Fbookings");
-      return;
-    }
-
-    if (role !== "customer") {
-      router.push("/driver-dashboard");
-      return;
-    }
-
-    router.push("/bookings");
-  }
-
-  function openDriverDashboard() {
-    if (!user) {
-      router.push("/login?next=%2Fdriver-dashboard");
-      return;
-    }
-
-    if (role !== "driver") {
-      router.push("/bookings");
-      return;
-    }
-
-    router.push("/driver-dashboard");
-  }
+  const isCustomer = role === "customer";
+  const isDriver = role === "driver";
+  const isTranslator = role === "translator";
+  const isGuest = !user;
 
   return (
     <main
@@ -109,7 +122,6 @@ export default function Home() {
         fontFamily: "Arial"
       }}
     >
-      {/* Login / Register / Logout */}
       <div
         style={{
           display: "flex",
@@ -120,7 +132,7 @@ export default function Home() {
           flexWrap: "wrap"
         }}
       >
-        {!checkingLogin && !user && (
+        {!checkingLogin && isGuest && (
           <>
             <Link
               href="/login"
@@ -153,7 +165,7 @@ export default function Home() {
         {!checkingLogin && user && (
           <>
             <span>
-              Welcome, <strong>{user.name}</strong>
+              Welcome, <strong>{user.name}</strong> ({user.role})
             </span>
 
             <LogoutButton />
@@ -161,35 +173,35 @@ export default function Home() {
         )}
       </div>
 
-      {/* Navigation */}
       <header className="navbar">
         <h2>Smart Tour</h2>
 
         <nav>
           <Link href="/">Home</Link>
-
           <a href="#tours">Tours</a>
 
-          <Link href="/drivers">Drivers</Link>
-
-          {!checkingLogin && role !== "driver" && (
-            <button
-              type="button"
-              onClick={openBookingDashboard}
-              style={navButtonStyle}
-            >
-              Booking Dashboard
-            </button>
+          {!checkingLogin && (isCustomer || isGuest) && (
+            <>
+              <Link href="/custom-tour">Custom Map Tour</Link>
+              <Link href="/drivers">Find Drivers</Link>
+              <Link href="/translators">Find Translators</Link>
+            </>
           )}
 
-          {!checkingLogin && role === "driver" && (
-            <button
-              type="button"
-              onClick={openDriverDashboard}
-              style={navButtonStyle}
-            >
-              Driver Dashboard
-            </button>
+          {!checkingLogin && isCustomer && (
+            <Link href="/bookings">Booking Dashboard</Link>
+          )}
+
+          {!checkingLogin && isGuest && (
+            <Link href="/login?next=%2Fbookings">Booking Dashboard</Link>
+          )}
+
+          {!checkingLogin && isDriver && (
+            <Link href="/driver-dashboard">Driver Dashboard</Link>
+          )}
+
+          {!checkingLogin && isTranslator && (
+            <Link href="/translator-dashboard">Translator Dashboard</Link>
           )}
         </nav>
       </header>
@@ -198,64 +210,108 @@ export default function Home() {
 
       <p>Explore beautiful destinations in Sri Lanka!</p>
 
+      <div
+        style={{
+          backgroundColor: "#f0fdf4",
+          border: "1px solid #bbf7d0",
+          borderRadius: "12px",
+          padding: "22px",
+          marginTop: "20px",
+          marginBottom: "30px",
+          display: "flex",
+          justifyContent: "space-between",
+          alignItems: "center",
+          flexWrap: "wrap",
+          gap: "15px"
+        }}
+      >
+        <div>
+          <h3 style={{ margin: "0 0 6px 0", color: "#166534" }}>
+            Want to Plan Your Own Route?
+          </h3>
+          <p style={{ margin: 0, color: "#374151" }}>
+            Pick your own pickup, destination, and drop-off points directly on
+            the Sri Lanka map (Max 12-hour customer drive time).
+          </p>
+        </div>
+
+        <Link
+          href="/custom-tour"
+          className="details-btn"
+          style={{ marginTop: 0, fontWeight: "bold" }}
+        >
+          Customize Trip on Map →
+        </Link>
+      </div>
+
       <h2 id="tours">Our Tour Packages</h2>
 
       {loadingTours && <p>Loading tours...</p>}
 
-      {error && (
-        <p style={{ color: "red" }}>
-          Error: {error}
-        </p>
-      )}
+      {error && <p style={{ color: "red" }}>Error: {error}</p>}
 
       {!loadingTours && !error && tours.length === 0 && (
         <p>No tour packages available.</p>
       )}
 
-      {/* Tour Cards */}
       <div className="tour-grid">
-        {tours.map((tour) => (
-          <div
-            key={tour.id}
-            className="tour-card"
-          >
-            <Image
-              src={`/images/${String(
-                tour.location || ""
-              ).toLowerCase()}.jpg`}
-              alt={tour.name}
-              width={600}
-              height={400}
-              className="tour-image"
-            />
+        {tours.map((tour) => {
+          const parsed = parseTourData(tour.location);
+          const imageSrc = getTourImageSrc(
+            tour,
+            parsed.location,
+            parsed.savedImage
+          );
 
-            <h3>{tour.name}</h3>
+          return (
+            <div key={tour.id} className="tour-card">
+              <Image
+                src={imageSrc}
+                alt={tour.name}
+                width={600}
+                height={400}
+                loading="eager"
+                unoptimized
+                className="tour-image"
+              />
 
-            <p>Location: {tour.location}</p>
+              <h3>{tour.name}</h3>
 
-            <p>
-              Price: Rs.{" "}
-              {Number(tour.price).toLocaleString()}
-            </p>
+              <p>
+                <strong>Location:</strong> {parsed.location || "Custom"}
+              </p>
 
-            <Link
-              href={`/tours/${tour.id}`}
-              className="details-btn"
-            >
-              View Details
-            </Link>
-          </div>
-        ))}
+              {parsed.description && (
+                <p
+                  style={{
+                    fontSize: "13.5px",
+                    color: "#374151",
+                    lineHeight: "1.45"
+                  }}
+                >
+                  {parsed.description}
+                </p>
+              )}
+
+              <p
+                style={{
+                  fontSize: "13px",
+                  color: "#4b5563",
+                  lineHeight: "1.45"
+                }}
+              >
+                • Note: The price is calculated based on the road distance,
+                trip type, and the driver&apos;s and optional translator&apos;s
+                charges.
+              </p>
+
+              <Link href={`/tours/${tour.id}`} className="details-btn">
+                View Details
+              </Link>
+            </div>
+          );
+        })}
       </div>
     </main>
   );
 }
-
-const navButtonStyle = {
-  border: "none",
-  background: "transparent",
-  color: "inherit",
-  font: "inherit",
-  cursor: "pointer",
-  padding: "0"
-};
