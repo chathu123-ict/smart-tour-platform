@@ -428,7 +428,7 @@ app.get("/", (req, res) => {
 });
 
 
-// 4. GET ALL TOURS
+
 
 
 // 4. GET ALL TOURS

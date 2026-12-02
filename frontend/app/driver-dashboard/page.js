@@ -54,13 +54,20 @@ function formatLocationDisplay(val) {
     : `${coords.lat}, ${coords.lng}`;
 }
 
-function RouteMiniMap({ pickupLocation, dropoffLocation }) {
+function RouteMiniMap({
+  pickupLocation,
+  destinationLocation,
+  dropoffLocation
+}) {
   const mapRef = useRef(null);
   const pickupCoords = parseLatLng(pickupLocation);
+  const destCoords = parseLatLng(destinationLocation);
   const dropoffCoords = parseLatLng(dropoffLocation);
 
   useEffect(() => {
-    if (!mapRef.current || (!pickupCoords && !dropoffCoords)) return;
+    if (!mapRef.current || (!pickupCoords && !destCoords && !dropoffCoords)) {
+      return;
+    }
     let cancelled = false;
     let mapInstance = null;
 
@@ -76,7 +83,7 @@ function RouteMiniMap({ pickupLocation, dropoffLocation }) {
         document.head.appendChild(link);
       }
 
-      const center = pickupCoords || dropoffCoords;
+      const center = pickupCoords || destCoords || dropoffCoords;
       mapInstance = L.map(mapRef.current, {
         center: [center.lat, center.lng],
         zoom: 12
@@ -88,31 +95,53 @@ function RouteMiniMap({ pickupLocation, dropoffLocation }) {
       }).addTo(mapInstance);
 
       const points = [];
+
       if (pickupCoords) {
         points.push([pickupCoords.lat, pickupCoords.lng]);
         L.circleMarker([pickupCoords.lat, pickupCoords.lng], {
-          radius: 8,
-          color: "#15803d",
+          radius: 9,
+          color: "#14532d",
+          weight: 2,
           fillColor: "#22c55e",
           fillOpacity: 0.95
         })
           .addTo(mapInstance)
-          .bindPopup("Customer Pickup Point");
+          .bindPopup("1. Pickup Point");
+      }
+
+      if (destCoords) {
+        points.push([destCoords.lat, destCoords.lng]);
+        L.circleMarker([destCoords.lat, destCoords.lng], {
+          radius: 9,
+          color: "#9a3412",
+          weight: 2,
+          fillColor: "#f97316",
+          fillOpacity: 0.95
+        })
+          .addTo(mapInstance)
+          .bindPopup("2. Tour Destination / Stop");
       }
 
       if (dropoffCoords) {
         points.push([dropoffCoords.lat, dropoffCoords.lng]);
         L.circleMarker([dropoffCoords.lat, dropoffCoords.lng], {
-          radius: 8,
-          color: "#1d4ed8",
+          radius: 9,
+          color: "#1e3a8a",
+          weight: 2,
           fillColor: "#3b82f6",
           fillOpacity: 0.95
         })
           .addTo(mapInstance)
-          .bindPopup("Customer Drop-off Point");
+          .bindPopup("3. Drop-off Point");
       }
 
-      if (points.length === 2) {
+      if (points.length >= 2) {
+        L.polyline(points, {
+          color: "#2563eb",
+          weight: 4,
+          dashArray: "6, 6"
+        }).addTo(mapInstance);
+
         mapInstance.fitBounds(points, { padding: [30, 30] });
       }
 
@@ -127,9 +156,9 @@ function RouteMiniMap({ pickupLocation, dropoffLocation }) {
         mapInstance.remove();
       }
     };
-  }, [pickupLocation, dropoffLocation]);
+  }, [pickupLocation, destinationLocation, dropoffLocation]);
 
-  if (!pickupCoords && !dropoffCoords) return null;
+  if (!pickupCoords && !destCoords && !dropoffCoords) return null;
 
   return (
     <div style={{ marginTop: "10px" }}>
@@ -137,29 +166,87 @@ function RouteMiniMap({ pickupLocation, dropoffLocation }) {
         ref={mapRef}
         style={{
           width: "100%",
-          height: "200px",
+          height: "220px",
           borderRadius: "8px",
           border: "1px solid #86efac",
           overflow: "hidden"
         }}
       />
-      {pickupCoords && (
-        <a
-          href={`https://www.google.com/maps?q=${pickupCoords.lat},${pickupCoords.lng}`}
-          target="_blank"
-          rel="noopener noreferrer"
-          style={{
-            display: "inline-block",
-            marginTop: "6px",
-            fontSize: "13px",
-            color: "#1d4ed8",
-            fontWeight: "bold",
-            textDecoration: "underline"
-          }}
-        >
-          Open Customer Pickup Pin in Google Maps →
-        </a>
-      )}
+
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "14px",
+          marginTop: "6px",
+          fontSize: "12px",
+          color: "#374151"
+        }}
+      >
+        {pickupCoords && <span>🟢 1. Pickup</span>}
+        {destCoords && <span>🟠 2. Destination</span>}
+        {dropoffCoords && <span>🔵 3. Drop-off</span>}
+      </div>
+
+      <div
+        style={{
+          display: "flex",
+          flexWrap: "wrap",
+          gap: "16px",
+          marginTop: "6px"
+        }}
+      >
+        {pickupCoords && (
+          <a
+            href={`https://www.google.com/maps?q=${pickupCoords.lat},${pickupCoords.lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "inline-block",
+              fontSize: "13px",
+              color: "#15803d",
+              fontWeight: "bold",
+              textDecoration: "underline"
+            }}
+          >
+            Open Pickup in Google Maps →
+          </a>
+        )}
+
+        {destCoords && (
+          <a
+            href={`https://www.google.com/maps?q=${destCoords.lat},${destCoords.lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "inline-block",
+              fontSize: "13px",
+              color: "#c2410c",
+              fontWeight: "bold",
+              textDecoration: "underline"
+            }}
+          >
+            Open Destination in Google Maps →
+          </a>
+        )}
+
+        {dropoffCoords && (
+          <a
+            href={`https://www.google.com/maps?q=${dropoffCoords.lat},${dropoffCoords.lng}`}
+            target="_blank"
+            rel="noopener noreferrer"
+            style={{
+              display: "inline-block",
+              fontSize: "13px",
+              color: "#1d4ed8",
+              fontWeight: "bold",
+              textDecoration: "underline"
+            }}
+          >
+            Open Drop-off in Google Maps →
+          </a>
+        )}
+      </div>
     </div>
   );
 }
@@ -638,7 +725,7 @@ function DriverDashboard() {
                 </div>
                 <div>
                   <strong>2. Destination:</strong>{" "}
-                  {trip.destination || request.tourName || "Tour Destination"}
+                  {formatLocationDisplay(trip.destination) || request.tourName || "Tour Destination"}
                 </div>
                 <div>
                   <strong>3. Drop-off:</strong>{" "}
@@ -647,6 +734,7 @@ function DriverDashboard() {
 
                 <RouteMiniMap
                   pickupLocation={trip.pickupLocation}
+                  destinationLocation={trip.destination}
                   dropoffLocation={trip.dropoffLocation}
                 />
               </div>
